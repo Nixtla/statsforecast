@@ -950,7 +950,7 @@ def ets_f(
 
         sigma2 = sq_e[~np.isinf(sq_e)].sum() / (ny - np_ - 1)
 
-        return dict(
+        ans = dict(
             loglik=-0.5 * lik,
             aic=aic,
             bic=bic,
@@ -967,7 +967,19 @@ def ets_f(
             par=fit_par,
             sigma2=sigma2,
             n_params=np_,
+            distribution=model.get("distribution", "normal"),
         )
+        # Keep the fitted error distribution. The laplace scale comes from the
+        # residuals, as in `etsmodel`; the other distributions estimate their
+        # scale and shape jointly with the smoothing parameters, so keep them.
+        if ans["distribution"] == "laplace":
+            ans["sigma2"] = extract_dist_params("laplace", None, residuals=e)["sigma2"]
+        elif ans["distribution"] in ("t", "skew-normal", "ged"):
+            ans["sigma2"] = model["sigma2"]
+            for key in ("nu", "alpha_dist", "beta_dist"):
+                if key in model:
+                    ans[key] = model[key]
+        return ans
 
     errortype, trendtype, seasontype = model
     if errortype not in ["M", "A", "Z"]:
