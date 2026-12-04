@@ -140,8 +140,8 @@ arima_css(const py::array_t<double> yv, const py::array_t<int32_t> armav,
   py::array_t<double> residv(n);
   const auto resid = make_span(residv);
   if (static_cast<size_t>(ncond) > resid.size()) {
-     throw std::logic_error(
-       "Internal error: resid length (" + std::to_string(resid.size()) +
+     throw std::invalid_argument(
+       "resid length (" + std::to_string(resid.size()) +
        ") must be >= ncond (" + std::to_string(ncond) + ")"
      );
   }
