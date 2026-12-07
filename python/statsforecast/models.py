@@ -2334,18 +2334,19 @@ def _probability(x: np.ndarray) -> np.ndarray:
 
 
 def _optimized_ses_forecast(
-    x: np.ndarray, bounds: Tuple[float, float] = (0.1, 0.3)
+    x: np.ndarray, bounds: Tuple[float, float] = (0.1, 0.3), tol: float = 1e-12
 ) -> Tuple[float, np.ndarray, float]:
     r"""Compute the one-step ahead forecast for an optimal simple exponential smoothing fit.
 
     Args:
         x (numpy.array): Clean time series of shape (n, ).
         bounds (tuple of (float, float), default=(0.1, 0.3)): Lower and upper optimisation bounds for alpha.
+        tol (float, default=1e-12): Width of the alpha interval at which the golden section search stops.
 
     Returns:
         tuple of (float, numpy.array): One-step ahead forecast and in-sample fitted values.
     """
-    alpha = _ses_lib.golden_section_ses(x, bounds[0], bounds[1])
+    alpha = _ses_lib.golden_section_ses(x, bounds[0], bounds[1], tol)
     forecast, fitted = _ses_forecast(x, alpha)
     return forecast, fitted, alpha
 
@@ -2357,6 +2358,11 @@ def _chunk_sums(array: np.ndarray, chunk_size: int) -> np.ndarray:
     n_chunks = array.size // chunk_size
     n_elems = n_chunks * chunk_size
     return array[:n_elems].reshape(n_chunks, chunk_size).sum(axis=1)
+
+
+def _check_ses_tol(tol: float) -> None:
+    if not np.isfinite(tol) or tol <= 0:
+        raise ValueError(f"tol must be a positive finite number, got {tol!r}")
 
 
 def _ses(
@@ -2577,8 +2583,9 @@ def _ses_optimized(
     y: np.ndarray,  # time series
     h: int,  # forecasting horizon
     fitted: bool,  # fitted values
+    tol: float = 1e-12,  # optimizer tolerance
 ):
-    fcst_, fitted_vals, alpha = _optimized_ses_forecast(y, (0.01, 0.99))
+    fcst_, fitted_vals, alpha = _optimized_ses_forecast(y, (0.01, 0.99), tol)
     mean = _repeat_val(val=fcst_, h=h)
     fcst = {"mean": mean, "alpha": alpha}
     if fitted:
@@ -2602,15 +2609,20 @@ class SimpleExponentialSmoothingOptimized(_TS):
         alias (str): Custom name of the model.
         prediction_intervals (Optional[ConformalIntervals]): Information to compute conformal prediction intervals.
             This is required for generating future prediction intervals.
+        tol (float, default=1e-12): Tolerance used when optimizing $\alpha$.
+            Larger values fit faster at the cost of a less precise $\alpha$.
     """
 
     def __init__(
         self,
         alias: str = "SESOpt",
         prediction_intervals: Optional[ConformalIntervals] = None,
+        tol: float = 1e-12,
     ):
+        _check_ses_tol(tol)
         self.alias = alias
         self.prediction_intervals = prediction_intervals
+        self.tol = tol
         self.only_conformal_intervals = False
 
     def fit(
@@ -2631,7 +2643,7 @@ class SimpleExponentialSmoothingOptimized(_TS):
             SimpleExponentialSmoothingOptimized: SimpleExponentialSmoothingOptimized fitted model.
         """
         y = _ensure_float(y)
-        mod = _ses_optimized(y=y, h=1, fitted=True)
+        mod = _ses_optimized(y=y, h=1, fitted=True, tol=self.tol)
         mod = dict(mod)
         residuals = y - mod["fitted"]
         mod["sigma"] = _calculate_sigma(residuals, len(residuals) - 1)
@@ -2761,6 +2773,7 @@ class SimpleExponentialSmoothingOptimized(_TS):
             h=h,
             fitted=fitted
             or (level is not None and self.prediction_intervals is None),
+            tol=self.tol,
         )
         res = dict(res)
         # Remove alpha from output (internal parameter, not user-facing)
@@ -3033,6 +3046,7 @@ def _seasonal_ses_optimized(
     h: int,  # forecasting horizon
     fitted: bool,  # fitted values
     season_length: int,  # season length
+    tol: float = 1e-12,  # optimizer tolerance
 ):
     n = y.size
     if n < season_length:
@@ -3043,7 +3057,7 @@ def _seasonal_ses_optimized(
     for i in range(season_length):
         init_idx = i + n % season_length
         season_vals[i], fitted_vals[init_idx::season_length], alpha_ = _optimized_ses_forecast(
-            y[init_idx::season_length], (0.01, 0.99)
+            y[init_idx::season_length], (0.01, 0.99), tol
         )
         alphas[i] = alpha_
     out = _repeat_val_seas(season_vals=season_vals, h=h)
@@ -3059,6 +3073,7 @@ class SeasonalExponentialSmoothingOptimized(_TS):
         season_length: int,
         alias: str = "SeasESOpt",
         prediction_intervals: Optional[ConformalIntervals] = None,
+        tol: float = 1e-12,
     ):
         r"""SeasonalExponentialSmoothingOptimized model.
 
@@ -3074,6 +3089,8 @@ class SeasonalExponentialSmoothingOptimized(_TS):
             alias (str): Custom name of the model.
             prediction_intervals (Optional[ConformalIntervals]): Information to compute conformal prediction intervals.
                 This is required for generating future prediction intervals.
+            tol (float, default=1e-12): Tolerance used when optimizing $\alpha$.
+                Larger values fit faster at the cost of a less precise $\alpha$.
 
         References:
             - [Charles. C. Holt (1957). "Forecasting seasonals and trends by exponentially weighted moving averages", ONR Research Memorandum, Carnegie Institute of Technology 52.](https://www.sciencedirect.com/science/article/abs/pii/S0169207003001134).
@@ -3083,9 +3100,11 @@ class SeasonalExponentialSmoothingOptimized(_TS):
             - This method is an extremely simplified of Holt-Winter's method where the trend and level are set to zero.
             - And a single seasonal smoothing parameter $\alpha$ is shared across seasons.
         """
+        _check_ses_tol(tol)
         self.season_length = season_length
         self.alias = alias
         self.prediction_intervals = prediction_intervals
+        self.tol = tol
         self.only_conformal_intervals = False
 
     def fit(
@@ -3111,6 +3130,7 @@ class SeasonalExponentialSmoothingOptimized(_TS):
             season_length=self.season_length,
             fitted=True,
             h=self.season_length,
+            tol=self.tol,
         )
         mod = dict(mod)
         residuals = y - mod["fitted"]
@@ -3246,6 +3266,7 @@ class SeasonalExponentialSmoothingOptimized(_TS):
             fitted=fitted
             or (level is not None and self.prediction_intervals is None),
             season_length=self.season_length,
+            tol=self.tol,
         )
         res = dict(res)
         # Remove alpha from output (internal parameter, not user-facing)
