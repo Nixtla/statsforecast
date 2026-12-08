@@ -723,6 +723,18 @@ class TestSES:
             == "SESOpt_custom"
         )
 
+    def test_ses_optimized_tol(self):
+        default = SimpleExponentialSmoothingOptimized().fit(ap)
+        explicit = SimpleExponentialSmoothingOptimized(tol=1e-12).fit(ap)
+        assert default.model_["alpha"] == explicit.model_["alpha"]
+
+        loose = SimpleExponentialSmoothingOptimized(tol=1e-3).fit(ap)
+        assert loose.model_["alpha"] != default.model_["alpha"]
+        assert abs(loose.model_["alpha"] - default.model_["alpha"]) < 1e-3
+        np.testing.assert_array_equal(
+            loose.forecast(ap, h=12)["mean"], loose.predict(h=12)["mean"]
+        )
+
 
 class TestSeasonalES:
     def test_seasonal_es(self):
@@ -823,6 +835,24 @@ class TestSeasonalES:
                 ap[i:][-12:], seas_es_opt.forecast(ap[i:], h=12)["mean"], rtol=0.8
             )
 
+    def test_seasonal_es_optimized_tol(self):
+        default = SeasonalExponentialSmoothingOptimized(season_length=12).fit(ap)
+        explicit = SeasonalExponentialSmoothingOptimized(
+            season_length=12, tol=1e-12
+        ).fit(ap)
+        np.testing.assert_array_equal(default.model_["alpha"], explicit.model_["alpha"])
+
+        loose = SeasonalExponentialSmoothingOptimized(season_length=12, tol=1e-3).fit(
+            ap
+        )
+        assert not np.array_equal(loose.model_["alpha"], default.model_["alpha"])
+        np.testing.assert_allclose(
+            loose.model_["alpha"], default.model_["alpha"], rtol=0, atol=1e-3
+        )
+        np.testing.assert_array_equal(
+            loose.forecast(ap, h=12)["mean"], loose.predict(h=12)["mean"]
+        )
+
     def test_seasonal_es_optimized_alias_arg(self):
         # test alias argument
         assert (
@@ -836,6 +866,19 @@ class TestSeasonalES:
             )
             == "SeasESOpt_custom"
         )
+
+
+@pytest.mark.parametrize(
+    "model_cls, kwargs",
+    [
+        (SimpleExponentialSmoothingOptimized, {}),
+        (SeasonalExponentialSmoothingOptimized, {"season_length": 12}),
+    ],
+)
+@pytest.mark.parametrize("tol", [0, -1e-3, np.nan, np.inf])
+def test_ses_optimized_invalid_tol(model_cls, kwargs, tol):
+    with pytest.raises(ValueError, match="tol must be a positive finite number"):
+        model_cls(tol=tol, **kwargs)
 
 
 @pytest.mark.parametrize(
@@ -1560,7 +1603,7 @@ class TestCppEquivalence:
         return forecast, fitted
 
     @classmethod
-    def _ref_golden_section_ses(cls, x, lower=0.1, upper=0.3):
+    def _ref_golden_section_ses(cls, x, lower=0.1, upper=0.3, tol=1e-12):
         """Pure-Python golden section search (same algorithm as C++)."""
         import math
 
@@ -1571,7 +1614,7 @@ class TestCppEquivalence:
         fc = cls._ref_ses_sse(c, x)
         fd = cls._ref_ses_sse(d, x)
         for _ in range(80):
-            if abs(b - a) < 1e-12:
+            if abs(b - a) < tol:
                 break
             if fc < fd:
                 b = d
@@ -1740,6 +1783,10 @@ class TestCppEquivalence:
             pytest.skip("all-zero series")
         cpp_alpha = _ses_lib.golden_section_ses(y, 0.1, 0.3)
         ref_alpha = self._ref_golden_section_ses(y, 0.1, 0.3)
+        np.testing.assert_allclose(cpp_alpha, ref_alpha, atol=1e-12)
+
+        cpp_alpha = _ses_lib.golden_section_ses(y, 0.1, 0.3, tol=1e-3)
+        ref_alpha = self._ref_golden_section_ses(y, 0.1, 0.3, tol=1e-3)
         np.testing.assert_allclose(cpp_alpha, ref_alpha, atol=1e-12)
 
     @pytest.mark.parametrize("y", SPARSE_SERIES, ids=lambda y: f"n={len(y)}")
