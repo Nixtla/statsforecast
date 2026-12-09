@@ -1044,6 +1044,7 @@ class AutoETS(_TS):
                 model=self.model,
                 damped=self.damped,
                 phi=self.phi,
+                distribution=self.distribution,
             )
         else:
             if not hasattr(self, "model_"):
