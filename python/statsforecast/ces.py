@@ -373,6 +373,49 @@ def pegelsfcast_C(h, obj, npaths=None, level=None, bootstrap=None):
     return forecast
 
 
+def _simulate_paths(model, errors):
+    """Propagate future innovations through the CES state equations.
+
+    `errors` has shape (n_paths, h). Each simulated value is the one-step
+    forecast from the current states plus its innovation, and the states are
+    then updated with that value, as `cesupdate` in src/ces.cpp does. With
+    zero errors this reproduces `pegelsfcast_C`.
+    """
+    seasontype = model["seasontype"]
+    m = 1 if seasontype == "N" else model["m"]
+    n = model["n"]
+    alpha_0 = model["par"]["alpha_0"]
+    alpha_1 = model["par"]["alpha_1"]
+    beta_0 = model["par"]["beta_0"]
+    beta_1 = model["par"]["beta_1"]
+    n_paths, h = errors.shape
+    last_states = model["states"][n : n + m]
+    states = np.empty((n_paths, m + h, last_states.shape[1]))
+    states[:, :m] = last_states
+    y_path = np.empty((n_paths, h))
+    for j in range(h):
+        i = m + j
+        e = errors[:, j]
+        prev = states[:, i - m] if seasontype == "S" else states[:, i - 1]
+        y_path[:, j] = prev[:, 0] + e
+        if seasontype in ("P", "F"):
+            y_path[:, j] += states[:, i - m, 2]
+        states[:, i, 0] = (
+            prev[:, 0] - (1 - alpha_1) * prev[:, 1] + (alpha_0 - alpha_1) * e
+        )
+        states[:, i, 1] = (
+            prev[:, 0] + (1 - alpha_0) * prev[:, 1] + (alpha_0 + alpha_1) * e
+        )
+        if seasontype == "P":
+            states[:, i, 2] = states[:, i - m, 2] + beta_0 * e
+        elif seasontype == "F":
+            s2 = states[:, i - m, 2]
+            s3 = states[:, i - m, 3]
+            states[:, i, 2] = s2 - (1 - beta_1) * s3 + (beta_0 - beta_1) * e
+            states[:, i, 3] = s2 + (1 - beta_0) * s3 + (beta_0 + beta_1) * e
+    return y_path
+
+
 def _simulate_pred_intervals(model, h, level):
     from statsforecast.simulation import sample_errors
     from statsforecast.distributions import error_params_from_model
@@ -382,30 +425,15 @@ def _simulate_pred_intervals(model, h, level):
     sigma = np.sqrt(model["sigma2"])
     params = error_params_from_model(model)
     residuals = model.get("residuals", None)
-    y_path = np.zeros([nsim, h])
-
-    season = switch_ces(model["seasontype"])
-    for k in range(nsim):
-        e = sample_errors(
-            size=model["states"].shape,
-            sigma=sigma,
-            distribution=dist,
-            params=params,
-            residuals=residuals,
-            rng=rng,
-        )
-        states = model["states"]
-        fcsts = np.zeros(h, dtype=np.float64)
-        cesforecast(
-            states=states + e,
-            n=model["n"],
-            m=model["m"],
-            season=season,
-            h=h,
-            f=fcsts,
-            **model["par"],
-        )
-        y_path[k,] = fcsts
+    errors = sample_errors(
+        size=(nsim, h),
+        sigma=sigma,
+        distribution=dist,
+        params=params,
+        residuals=residuals,
+        rng=rng,
+    )
+    y_path = _simulate_paths(model, errors)
 
     lower = np.quantile(y_path, 0.5 - np.array(level) / 200, axis=0)
     upper = np.quantile(y_path, 0.5 + np.array(level) / 200, axis=0)
@@ -547,37 +575,18 @@ def simulate_ces(
     # Set up random generator
     rng = np.random.default_rng(seed)
 
-    y_path = np.zeros([n_paths, h])
-
     sigma = np.sqrt(model["sigma2"])
-    states_shape = model["states"].shape
 
     # Get residuals for bootstrap if needed
     residuals = model.get("residuals", None)
 
-    season = switch_ces(model["seasontype"])
-    for k in range(n_paths):
-        # Sample state noise from specified distribution
-        e = sample_errors(
-            size=states_shape,
-            sigma=sigma,
-            distribution=error_distribution,
-            params=error_params,
-            residuals=residuals,
-            rng=rng,
-        )
-        states = model["states"]
-        fcsts = np.zeros(h, dtype=np.float64)
-        cesforecast(
-            states=states + e,
-            n=model["n"],
-            m=model["m"],
-            season=season,
-            h=h,
-            f=fcsts,
-            **model["par"],
-        )
-        y_path[k,] = fcsts
-
-    return y_path
+    errors = sample_errors(
+        size=(n_paths, h),
+        sigma=sigma,
+        distribution=error_distribution,
+        params=error_params,
+        residuals=residuals,
+        rng=rng,
+    )
+    return _simulate_paths(model, errors)
 
