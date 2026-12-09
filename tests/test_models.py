@@ -2192,11 +2192,12 @@ class TestARCH:
         fcst_arch_c = arch_c.forecast(ap, 13, None, None, (80, 95), True)
         np.testing.assert_array_equal(fcst_arch_c["mean"][:12], fcst_arch["mean"])
 
-    def test_arch_equals_garch_p1_q0(self):
-        garch = GARCH(p=1, q=0)
+    @pytest.mark.parametrize("intervals", [None, ConformalIntervals(h=12, n_windows=2)])
+    def test_arch_equals_garch_p1_q0(self, intervals):
+        garch = GARCH(p=1, q=0, prediction_intervals=intervals)
         fcast_garch = garch.forecast(self.y, h=12, level=[90, 80], fitted=True)
 
-        arch = ARCH(p=1)
+        arch = ARCH(p=1, prediction_intervals=intervals)
         fcast_arch = arch.forecast(self.y, h=12, level=[90, 80], fitted=True)
 
         np.testing.assert_equal(fcast_garch, fcast_arch)
