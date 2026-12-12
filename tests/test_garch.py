@@ -98,6 +98,13 @@ def test_garch_forecast(garch_data_2_2):
     assert "sigma2" in fcst
     assert len(fcst["mean"]) == h
     assert len(fcst["sigma2"]) == h
+    np.testing.assert_array_equal(fcst["mean"], np.zeros(h))
+    # GARCH(1,1) closed form: s_{T+k+1} = w (1 - r^k) / (1 - r) + r^k s_{T+1}, r = a + b
+    w, a, b = mod["coeff"]
+    s1 = w + a * mod["y_vals"][-1] ** 2 + b * mod["sigma2_vals"][-1]
+    r = a + b
+    k = np.arange(h)
+    np.testing.assert_allclose(fcst["sigma2"], w * (1 - r**k) / (1 - r) + r**k * s1)
 
 
 def test_garch_coefficients_vs_arch(garch_data_2_2):

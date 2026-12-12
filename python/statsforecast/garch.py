@@ -99,37 +99,28 @@ def garch_model(x, p, q):
 
 
 def garch_forecast(mod, h):
-    np.random.seed(1)
-
     p = mod["p"]
     q = mod["q"]
 
     w = mod["coeff"][0]
-    alpha = mod["coeff"][1 : (p + 1)]
-    beta = mod["coeff"][(p + 1):]
+    alpha_rev = mod["coeff"][1 : (p + 1)][::-1]
+    beta_rev = mod["coeff"][(p + 1):][::-1]
 
-    y_vals = np.full((h + p,), np.nan)
-    sigma2_vals = np.full((h + q,), np.nan)
+    # E[y_t^2 | y_1..y_T]: the observed squares in-sample and the variance
+    # forecast for future steps
+    y2_vals = np.empty(h + p)
+    y2_vals[:p] = mod["y_vals"] ** 2
+    sigma2_vals = np.empty(h + q)
+    sigma2_vals[:q] = mod["sigma2_vals"]
 
-    y_vals[0:p] = mod["y_vals"]
-
-    if q != 0:
-        sigma2_vals[0:q] = mod["sigma2_vals"]
-
-    for k in range(0, h):
-        error = np.random.normal(loc=0, scale=1)
-        psum = np.flip(alpha) * (y_vals[k : p + k] ** 2)
-        psum = np.nansum(psum)
-        if q != 0:
-            qsum = np.flip(beta) * (sigma2_vals[k : q + k])
-            qsum = np.nansum(qsum)
-            sigma2hat = w + psum + qsum
-        else:
-            sigma2hat = w + psum
-        yhat = error * np.sqrt(sigma2hat)
-        y_vals[p + k] = yhat
+    for k in range(h):
+        sigma2hat = (
+            w + alpha_rev @ y2_vals[k : p + k] + beta_rev @ sigma2_vals[k : q + k]
+        )
+        y2_vals[p + k] = sigma2hat
         sigma2_vals[q + k] = sigma2hat
 
-    res = {"mean": y_vals[-h:], "sigma2": sigma2_vals[-h:], "fitted": mod["fitted"]}
+    # the conditional mean of a zero-mean GARCH process is 0 at every horizon
+    res = {"mean": np.zeros(h), "sigma2": sigma2_vals[q:], "fitted": mod["fitted"]}
 
     return res
