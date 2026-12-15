@@ -6687,6 +6687,17 @@ class DynamicOptimizedTheta(AutoTheta):
         )
 
 
+def _add_garch_fitted_pi(res, model, level):
+    if "filtered_sigma2" in model:
+        se = np.sqrt(model["filtered_sigma2"])
+        se[: max(model["p"], model["q"])] = np.nan
+    else:
+        # Fallback for fits without filtered_sigma2.
+        residuals = model["actual_residuals"]
+        se = _calculate_sigma(residuals, len(residuals) - 1)
+    return _add_fitted_pi(res=res, se=se, level=level)
+
+
 class GARCH(_TS):
     r"""Generalized Autoregressive Conditional Heteroskedasticity (GARCH) model.
 
@@ -6712,6 +6723,14 @@ class GARCH(_TS):
     2. $\sum_{k=1}^{max(p,q)} a_k + b_k < 1$. Here it is assumed that $a_i=0$ for $i>p$ and $b_j=0$ for $j>q$.
 
     The ARCH model is a particular case of the GARCH model when $q=0$.
+
+    Fit this model to zero-mean observations or to residuals from a separate
+    mean model. 
+    Point forecasts are zero. The `sigma2` returned by `predict` and `forecast`
+    is the expected future conditional variance.
+    Native prediction intervals are Gaussian: under normal innovations they
+    are exact one step ahead conditional on fitted parameters, and approximate
+    at longer horizons because future volatility itself is uncertain.
 
     References:
         - [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. Econometrica: Journal of the econometric society, 987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)
@@ -6770,7 +6789,8 @@ class GARCH(_TS):
             level (List[float]): Confidence levels (0-100) for prediction intervals.
 
         Returns:
-            dict: Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
+            dict: Point forecasts `mean`, variance forecasts `sigma2`, and
+                `lo-*`/`hi-*` prediction bounds when levels are requested.
         """
         fcst = garch_forecast(self.model_, h)
         res = {"mean": fcst["mean"], "sigma2": fcst["sigma2"]}
@@ -6797,13 +6817,13 @@ class GARCH(_TS):
             level (List[float]): Confidence levels (0-100) for prediction intervals.
 
         Returns:
-            forecasts (dict): Dictionary with entries `fitted` for point predictions and `level_*` for probabilistic predictions.
+            dict: Conditional means `fitted` (NaN for the first `p` values).
+                When requested, fitted bounds use filtered volatility and are
+                NaN for the first `max(p, q)` values.
         """
         res = {"fitted": self.model_["fitted"]}
         if level is not None:
-            residuals = self.model_["actual_residuals"]
-            se = _calculate_sigma(residuals, len(residuals) - 1)
-            res = _add_fitted_pi(res=res, se=se, level=level)
+            res = _add_garch_fitted_pi(res, self.model_, level)
         return res
 
     def forecast(
@@ -6828,7 +6848,10 @@ class GARCH(_TS):
             fitted (bool): Whether or not returns insample predictions.
 
         Returns:
-            forecasts (dict): Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
+            dict: Point forecasts `mean`, variance forecasts `sigma2`, and
+                `lo-*`/`hi-*` prediction bounds when levels are requested.
+                If `fitted=True`, also returns in-sample predictions and any
+                requested fitted bounds, as in `predict_in_sample`.
         """
         y = _ensure_float(y)
         mod = garch_model(y, p=self.p, q=self.q)
@@ -6851,8 +6874,7 @@ class GARCH(_TS):
                 hi = {f"hi-{l}": hi[:, i] for i, l in enumerate(level)}
                 res = {**res, **lo, **hi}
             if fitted:
-                se = _calculate_sigma(y - mod["fitted"], len(y) - 1)
-                res = _add_fitted_pi(res=res, se=se, level=level)
+                res = _add_garch_fitted_pi(res, mod, level)
         return res
 
 
@@ -6873,7 +6895,10 @@ class ARCH(GARCH):
     ```
 
     Here $\epsilon_t$ is a sequence of iid random variables with zero mean and unit variance.
-    The coefficients $w$ and $a_i$, $i=1,...,p$ must be nonnegative and $\sum_{k=1}^p a_k < 1$.
+    The coefficients must satisfy $w > 0$, $a_i \geq 0$ for all $i$, and
+    $\sum_{k=1}^p a_k < 1$.
+    As in GARCH, point forecasts are zero and native multi-step bands are
+    approximate. Use zero-mean observations or residuals from a separate mean model.
 
     References:
         - [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. Econometrica: Journal of the econometric society, 987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)

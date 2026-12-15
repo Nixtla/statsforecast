@@ -623,19 +623,21 @@ forecasts = sf.forecast(df=hourly_df, h=168)
 
 ### ARCH/GARCH for Volatility
 
+ARCH and GARCH model the time-varying conditional variance of a series whose conditional mean is zero. Use zero-conditional-mean returns, or residuals from a separate mean model, as `y`. The point forecast of `y` is then zero at every horizon.
+
 ```python
 from statsforecast import StatsForecast
-from statsforecast.models import GARCH, ARCH
+from statsforecast.models import ARCH, GARCH
 
-# Models for financial data with volatility
-volatility_models = [
-    GARCH(p=1, q=1),
-    ARCH(p=1)
-]
+sf = StatsForecast(models=[GARCH(p=1, q=1), ARCH(p=1)], freq="D")
+forecasts = sf.forecast(df=financial_df, h=30, level=[80, 95])
 
-sf = StatsForecast(models=volatility_models, freq='D')
-forecasts = sf.forecast(df=financial_df, h=30)
+# Use the model directly to get variance forecasts for a single series.
+result = GARCH().forecast(zero_mean_returns, h=30)
+volatility = result["sigma2"] ** 0.5
 ```
+
+`sigma2` is the forecast of the future conditional variance. It is returned by the model's `predict` and `forecast` methods, not by the panel DataFrame.
 
 ### Using Scikit-learn Models
 

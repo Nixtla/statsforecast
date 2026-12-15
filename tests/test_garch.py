@@ -1,7 +1,10 @@
 import warnings
+from math import log, pi
 
 import numpy as np
 import pytest
+import statsforecast.garch as garch
+from scipy.optimize import OptimizeResult
 from statsforecast.garch import (
     garch_cons,
     garch_forecast,
@@ -59,23 +62,26 @@ def test_garch_model_2_2(garch_data_2_2):
     assert len(mod["coeff"]) == 5
 
 
-def test_garch_sigma2(garch_data_2_2):
-    garch_data = garch_data_2_2(100)
-    x0 = np.array([0.5, 0.1, 0.2, 0.3, 0.1])
-
-    sigma2 = garch_sigma2(x0, garch_data, 2, 2)
-
-    assert len(sigma2) == len(garch_data)
-    assert isinstance(sigma2, np.ndarray)
-
-
-def test_garch_loglik(garch_data_2_2):
-    garch_data = garch_data_2_2(100)
-    x0 = np.array([0.5, 0.3, 0.4])
-
-    loglik = garch_loglik(x0, garch_data, 1, 1)
-
-    assert isinstance(loglik, (float, np.floating))
+@pytest.mark.parametrize("p,q", [(2, 2), (1, 2), (2, 1), (2, 0)])
+def test_garch_filter_and_zero_mean_loglik(p, q):
+    # Nonzero sample mean distinguishes the documented model from demeaning
+    # only the current observation in the likelihood.
+    x = np.array([2.0, -1.0, 3.0, 1.0, -0.5])
+    omega, alpha, beta = 0.2, [0.18, 0.07][:p], [0.35, 0.12][:q]
+    coeff = [omega, *alpha, *beta]
+    burn = max(p, q)
+    expected = [np.var(x)] * burn
+    nll = 0.0
+    for t in range(burn, len(x)):
+        variance = (
+            omega
+            + sum(a * x[t - i] ** 2 for i, a in enumerate(alpha, 1))
+            + sum(b * expected[t - j] for j, b in enumerate(beta, 1))
+        )
+        expected.append(variance)
+        nll += (log(2 * pi * variance) + x[t] ** 2 / variance) / 2
+    np.testing.assert_allclose(garch_sigma2(coeff, x, p, q), expected)
+    assert garch_loglik(coeff, x, p, q) == pytest.approx(nll)
 
 
 def test_garch_cons():
@@ -107,18 +113,102 @@ def test_garch_forecast(garch_data_2_2):
     np.testing.assert_allclose(fcst["sigma2"], w * (1 - r**k) / (1 - r) + r**k * s1)
 
 
-@pytest.mark.parametrize("p,q", [(2, 2), (2, 0)])
-def test_garch_forecast_variance_recursion(garch_data_2_2, p, q):
-    # (1,1) is pinned by the closed form in test_garch_forecast. The in-sample
-    # filter run over y extended with future y^2 = E[y^2] = sigma2 hat must
-    # reproduce the forecast: catches simulated y^2 and lag-order mistakes.
-    x = garch_data_2_2(1000)
-    mod = garch_model(x, p, q)
-    fcst = garch_forecast(mod, 25)
-    ref = garch_sigma2(mod["coeff"], np.r_[x, np.sqrt(fcst["sigma2"])], p, q)
-    np.testing.assert_allclose(fcst["sigma2"], ref[len(x) :], rtol=1e-10)
-    np.testing.assert_array_equal(fcst["mean"], np.zeros(25))
+@pytest.mark.parametrize("p,q", [(2, 2), (2, 1), (1, 2), (2, 0)])
+def test_garch_forecast_variance_recursion(p, q):
+    omega, alpha, beta = 0.2, [0.18, 0.07][:p], [0.35, 0.12][:q]
+    y = [1.5, -2.0][-p:]
+    sigma2 = [0.4, 1.3][-q:] if q else []
+    mod = {
+        "p": p,
+        "q": q,
+        "coeff": [omega, *alpha, *beta],
+        "y_vals": np.array(y),
+        "sigma2_vals": sigma2,
+        "fitted": np.zeros(len(y)),
+    }
+    h = 8
+    fcst = garch_forecast(mod, h)
+    moments = {i - p: v**2 for i, v in enumerate(y)}
+    variances = {j - q: v for j, v in enumerate(sigma2)}
+    for t in range(h):
+        variance = (
+            omega
+            + sum(a * moments[t - i] for i, a in enumerate(alpha, 1))
+            + sum(b * variances[t - j] for j, b in enumerate(beta, 1))
+        )
+        moments[t] = variances[t] = variance
+    np.testing.assert_allclose(fcst["sigma2"], [variances[t] for t in range(h)])
+    np.testing.assert_array_equal(fcst["mean"], np.zeros(h))
 
+
+@pytest.mark.parametrize(
+    "x,p,q,message",
+    [
+        ([1, 2, 3], 0, 1, "integer orders"),
+        ([1, 2, 3], 1, -1, "integer orders"),
+        ([1, 2, 3], 1.5, 0, "integer orders"),
+        ([1, 2, 3], True, 0, "integer orders"),
+        ([], 1, 0, "more than"),
+        ([1, 2], 1, 2, "more than"),
+        ([[1, 2], [3, 4]], 1, 1, "one-dimensional"),
+        ([1, 2, np.nan], 1, 1, "finite"),
+        ([1, 2, np.inf], 1, 1, "finite"),
+        ([0, 0, 0], 1, 1, "all-zero"),
+    ],
+)
+def test_garch_rejects_invalid_input(x, p, q, message):
+    with pytest.raises(ValueError, match=message):
+        garch_model(x, p, q)
+
+
+@pytest.mark.parametrize(
+    "success,fun,coeff,message",
+    [
+        (False, 1.0, [0.5, 0.1, 0.2], "optimization failed"),
+        (True, np.inf, [0.5, 0.1, 0.2], "optimization failed"),
+        (True, 1.0, [0.5, 0.4, 0.6], "inadmissible coefficients"),
+        (True, 1.0, [np.nan, 0.4, 0.3], "inadmissible coefficients"),
+        (True, 1.0, [0.0, 0.4, 0.3], "inadmissible coefficients"),
+        (True, 1.0, [0.5, -0.1, 0.3], "inadmissible coefficients"),
+    ],
+)
+def test_garch_rejects_bad_optimizer_results(monkeypatch, success, fun, coeff, message):
+    result = OptimizeResult(success=success, fun=fun, x=np.array(coeff), message="test")
+    monkeypatch.setattr(garch, "minimize", lambda *args, **kwargs: result)
+    with pytest.raises(ValueError, match=message):
+        garch_model([1, 2, 3], 1, 1)
+
+
+def test_garch_high_order_starts_feasible(monkeypatch, garch_data_2_2):
+    minimize = garch.minimize
+
+    def check_start(fun, x0, *, bounds, constraints, **kwargs):
+        assert constraints["fun"](x0) > 0
+        assert bounds[1:] == [(0, None)] * 12
+        return minimize(fun, x0, bounds=bounds, constraints=constraints, **kwargs)
+
+    monkeypatch.setattr(garch, "minimize", check_start)
+    coeff = garch_model(garch_data_2_2(1000), 6, 6)["coeff"]
+    assert coeff[0] > 0
+    assert np.all(coeff[1:] >= 0)
+    assert coeff[1:].sum() < 1
+
+
+def test_garch_fit_rescales_variances(garch_data_2_2):
+    y = garch_data_2_2(1000)
+    scale = 1e-6
+    ref = garch_model(y, 2, 2)
+    small = garch_model(scale * y, 2, 2)
+    np.testing.assert_allclose(small["coeff"][0] / scale**2, ref["coeff"][0], rtol=1e-4)
+    np.testing.assert_allclose(small["coeff"][1:], ref["coeff"][1:], atol=1e-5)
+    np.testing.assert_allclose(
+        small["filtered_sigma2"] / scale**2, ref["filtered_sigma2"], rtol=1e-4
+    )
+    np.testing.assert_allclose(
+        garch_forecast(small, 5)["sigma2"] / scale**2,
+        garch_forecast(ref, 5)["sigma2"],
+        rtol=1e-4,
+    )
 
 def test_garch_coefficients_vs_arch(garch_data_2_2):
     """Test that GARCH(1,1) coefficients match arch library results for p=q case."""
@@ -127,14 +217,14 @@ def test_garch_coefficients_vs_arch(garch_data_2_2):
     statsforecast_coeff = mod["coeff"]
 
     # Expected coefficients from arch library for comparison
-    arch_coeff = np.array([0.3238, 0.1929, 0.6016])
+    arch_coeff = np.array([0.3255423, 0.19400176, 0.59986725])
 
     assert len(statsforecast_coeff) == len(arch_coeff)
     np.testing.assert_allclose(
         statsforecast_coeff,
         arch_coeff,
-        rtol=0.1,
-        atol=0.05,
+        rtol=0.02,
+        atol=0.002,
         err_msg="StatsForecast GARCH coefficients differ significantly from arch library",
     )
 
@@ -146,14 +236,14 @@ def test_garch_coefficients_vs_arch_p_greater_q(garch_data_2_2):
     statsforecast_coeff = mod["coeff"]
 
     # Expected coefficients from arch library for GARCH(2,1)
-    arch_coeff = np.array([0.5299, 0.0920, 0.3039, 0.2846])
+    arch_coeff = np.array([0.52801078, 0.0911298, 0.30335412, 0.28753996])
 
     assert len(statsforecast_coeff) == len(arch_coeff)
     np.testing.assert_allclose(
         statsforecast_coeff,
         arch_coeff,
-        rtol=0.1,
-        atol=0.05,
+        rtol=0.02,
+        atol=0.002,
         err_msg="StatsForecast GARCH(2,1) coefficients differ significantly from arch library",
     )
 
@@ -165,14 +255,14 @@ def test_garch_coefficients_vs_arch_p_less_q(garch_data_2_2):
     statsforecast_coeff = mod["coeff"]
 
     # Expected coefficients from arch library for GARCH(1,2)
-    arch_coeff = np.array([0.3238, 0.1930, 0.6015, 9.2320e-13])
+    arch_coeff = np.array([0.32392122, 0.19376918, 0.60111719, 0.0])
 
     assert len(statsforecast_coeff) == len(arch_coeff)
     np.testing.assert_allclose(
         statsforecast_coeff,
         arch_coeff,
-        rtol=0.1,
-        atol=0.05,
+        rtol=0.02,
+        atol=0.002,
         err_msg="StatsForecast GARCH(1,2) coefficients differ significantly from arch library",
     )
 
@@ -184,13 +274,13 @@ def test_garch_coefficients_vs_arch_q_zero(garch_data_2_2):
     statsforecast_coeff = np.around(mod["coeff"], 5)
 
     # Expected coefficients from arch library for GARCH(1,0)
-    arch_coeff = np.array([1.3503, 0.1227])
+    arch_coeff = np.array([1.35342177, 0.12098855])
 
     assert len(statsforecast_coeff) == len(arch_coeff)
     np.testing.assert_allclose(
         statsforecast_coeff,
         arch_coeff,
-        rtol=0.1,
-        atol=0.05,
+        rtol=0.02,
+        atol=0.002,
         err_msg="StatsForecast GARCH(1,0) coefficients differ significantly from arch library",
     )
