@@ -2146,6 +2146,9 @@ class TestGARCH:
         np.testing.assert_allclose((fcst["hi-95"] - fcst["mean"]) / sigma, z)
         np.testing.assert_allclose((fcst["mean"] - fcst["lo-95"]) / sigma, z)
 
+    def test_garch_mean_zero_symmetric_bands(self):
+        _check_zero_mean_symmetric_bands(GARCH(2, 2), self.y * 10)
+
 
 # h = 100
 # fcst = garch.forecast(y, h=h, level=[80, 95], fitted=True)
@@ -2201,6 +2204,56 @@ class TestARCH:
         fcast_arch = arch.forecast(self.y, h=12, level=[90, 80], fitted=True)
 
         np.testing.assert_equal(fcast_garch, fcast_arch)
+
+    def test_arch_mean_zero_symmetric_bands(self):
+        _check_zero_mean_symmetric_bands(ARCH(2), self.y * 10)
+
+
+def _check_zero_mean_symmetric_bands(model, y, h=12, level=(80, 95)):
+    level = list(level)
+    for fcst in (
+        model.forecast(y, h, level=level),
+        model.fit(y).predict(h, level=level),
+    ):
+        np.testing.assert_array_equal(fcst["mean"], np.zeros(h))
+        for lv in level:
+            np.testing.assert_allclose(fcst[f"lo-{lv}"], -fcst[f"hi-{lv}"])
+
+
+def test_garch_one_step_coverage():
+    rng = np.random.default_rng(0)
+    w, alpha, beta = 0.5, 0.1, 0.8
+    n, burn, n_series = 500, 200, 300
+    hits = {80: 0, 95: 0}
+    for _ in range(n_series):
+        eps = rng.standard_normal(n + burn)
+        y = np.empty(n + burn)
+        s2 = w / (1 - alpha - beta)
+        for t in range(n + burn):
+            y[t] = np.sqrt(s2) * eps[t]
+            s2 = w + alpha * y[t] ** 2 + beta * s2
+        y = y[burn:]
+        fcst = GARCH(1, 1).forecast(y[:-1], h=1, level=[80, 95])
+        for lv in hits:
+            hits[lv] += fcst[f"lo-{lv}"][0] <= y[-1] <= fcst[f"hi-{lv}"][0]
+    cov95, cov80 = hits[95] / n_series, hits[80] / n_series
+    assert 0.91 <= cov95 <= 0.99, cov95
+    assert 0.74 <= cov80 <= 0.86, cov80
+
+
+@pytest.mark.parametrize("model", [GARCH(2, 2), ARCH(2)], ids=["GARCH", "ARCH"])
+def test_garch_fitted_is_zero_conditional_mean(model):
+    y = generate_garch_data(1000, 0.5, np.array([0.1, 0.2]), np.array([0.4, 0.2])) * 10
+    expected = np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)]
+    for fcst in (
+        model.fit(y).predict_in_sample(level=[95]),
+        model.forecast(y, h=1, fitted=True, level=[95]),
+    ):
+        np.testing.assert_array_equal(fcst["fitted"], expected)
+        ok = ~np.isnan(fcst["fitted"])
+        np.testing.assert_allclose(
+            fcst["fitted-lo-95"][ok], -fcst["fitted-hi-95"][ok]
+        )
 
 
 class TestSklearnModel:
