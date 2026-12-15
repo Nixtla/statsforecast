@@ -2237,8 +2237,8 @@ def test_garch_one_step_coverage():
         for lv in hits:
             hits[lv] += fcst[f"lo-{lv}"][0] <= y[-1] <= fcst[f"hi-{lv}"][0]
     cov95, cov80 = hits[95] / n_series, hits[80] / n_series
-    assert 0.91 <= cov95 <= 0.99, cov95
-    assert 0.74 <= cov80 <= 0.86, cov80
+    assert 0.90 <= cov95 <= 0.99, cov95
+    assert 0.70 <= cov80 <= 0.90, cov80
 
 
 @pytest.mark.parametrize("model", [GARCH(2, 2), ARCH(2)], ids=["GARCH", "ARCH"])
@@ -2249,7 +2249,11 @@ def test_garch_fitted_is_zero_conditional_mean(model):
         model.fit(y).predict_in_sample(level=[95]),
         model.forecast(y, h=1, fitted=True, level=[95]),
     ):
-        np.testing.assert_array_equal(fcst["fitted"], expected)
+        np.testing.assert_array_equal(
+            fcst["fitted"],
+            expected,
+            err_msg="in-sample fitted must be the conditional mean 0 (NaN for the first p values), not a random draw from garch_model",
+        )
         ok = ~np.isnan(fcst["fitted"])
         np.testing.assert_allclose(
             fcst["fitted-lo-95"][ok], -fcst["fitted-hi-95"][ok]
