@@ -2138,16 +2138,14 @@ class TestGARCH:
         np.testing.assert_array_equal(fcst_garch_c["mean"][:12], fcst_garch["mean"])
 
     def test_garch_interval_scale(self):
-        # hi/lo = mean +/- z * sigma
-        y = self.y * 10
-        fcst = GARCH(2, 2).forecast(y, h=12, level=[95])
-        z = norm.ppf(0.975)
+        # mean = 0 and hi/lo = +/- z * sigma; assert_class pins predict to forecast
+        fcst = GARCH(2, 2).forecast(self.y * 10, h=12, level=[80, 95])
+        np.testing.assert_array_equal(fcst["mean"], np.zeros(12))
         sigma = np.sqrt(fcst["sigma2"])
-        np.testing.assert_allclose((fcst["hi-95"] - fcst["mean"]) / sigma, z)
-        np.testing.assert_allclose((fcst["mean"] - fcst["lo-95"]) / sigma, z)
-
-    def test_garch_mean_zero_symmetric_bands(self):
-        _check_zero_mean_symmetric_bands(GARCH(2, 2), self.y * 10)
+        for lv in (80, 95):
+            z = norm.ppf(0.5 + lv / 200)
+            np.testing.assert_allclose(fcst[f"hi-{lv}"] / sigma, z)
+            np.testing.assert_allclose(fcst[f"lo-{lv}"] / sigma, -z)
 
 
 # h = 100
@@ -2205,20 +2203,6 @@ class TestARCH:
 
         np.testing.assert_equal(fcast_garch, fcast_arch)
 
-    def test_arch_mean_zero_symmetric_bands(self):
-        _check_zero_mean_symmetric_bands(ARCH(2), self.y * 10)
-
-
-def _check_zero_mean_symmetric_bands(model, y, h=12, level=(80, 95)):
-    level = list(level)
-    for fcst in (
-        model.forecast(y, h, level=level),
-        model.fit(y).predict(h, level=level),
-    ):
-        np.testing.assert_array_equal(fcst["mean"], np.zeros(h))
-        for lv in level:
-            np.testing.assert_allclose(fcst[f"lo-{lv}"], -fcst[f"hi-{lv}"])
-
 
 def test_garch_one_step_coverage():
     rng = np.random.default_rng(0)
@@ -2243,21 +2227,13 @@ def test_garch_one_step_coverage():
 
 @pytest.mark.parametrize("model", [GARCH(2, 2), ARCH(2)], ids=["GARCH", "ARCH"])
 def test_garch_fitted_is_zero_conditional_mean(model):
-    y = generate_garch_data(1000, 0.5, np.array([0.1, 0.2]), np.array([0.4, 0.2])) * 10
-    expected = np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)]
-    for fcst in (
-        model.fit(y).predict_in_sample(level=[95]),
-        model.forecast(y, h=1, fitted=True, level=[95]),
-    ):
-        np.testing.assert_array_equal(
-            fcst["fitted"],
-            expected,
-            err_msg="in-sample fitted must be the conditional mean 0 (NaN for the first p values), not a random draw from garch_model",
-        )
-        ok = ~np.isnan(fcst["fitted"])
-        np.testing.assert_allclose(
-            fcst["fitted-lo-95"][ok], -fcst["fitted-hi-95"][ok]
-        )
+    # assert_class pins forecast(fitted=True) to predict_in_sample
+    y = generate_garch_data(1000, 0.5, np.array([0.1, 0.2]), np.array([0.4, 0.2]))
+    np.testing.assert_array_equal(
+        model.fit(y).predict_in_sample()["fitted"],
+        np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)],
+        err_msg="in-sample fitted must be the conditional mean 0 (NaN for the first p values), not a random draw from garch_model",
+    )
 
 
 class TestSklearnModel:

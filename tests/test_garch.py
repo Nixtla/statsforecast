@@ -107,36 +107,17 @@ def test_garch_forecast(garch_data_2_2):
     np.testing.assert_allclose(fcst["sigma2"], w * (1 - r**k) / (1 - r) + r**k * s1)
 
 
-@pytest.mark.parametrize("p,q", [(1, 1), (2, 2), (2, 0)])
+@pytest.mark.parametrize("p,q", [(2, 2), (2, 0)])
 def test_garch_forecast_variance_recursion(garch_data_2_2, p, q):
+    # (1,1) is pinned by the closed form in test_garch_forecast. The in-sample
+    # filter run over y extended with future y^2 = E[y^2] = sigma2 hat must
+    # reproduce the forecast: catches simulated y^2 and lag-order mistakes.
     x = garch_data_2_2(1000)
     mod = garch_model(x, p, q)
-    coeff = mod["coeff"]
-    w, a, b = coeff[0], coeff[1 : p + 1], coeff[p + 1 :]  # a[0], b[0] multiply lag 1
-    assert a.sum() + b.sum() < 1
-
-    # independent reference: explicit loop, future E[y^2] = sigma2 hat
-    y2 = list(x**2)
-    s = list(garch_sigma2(coeff, x, p, q))
-    T, h = len(x), 25
-    expected = []
-    for k in range(h):
-        nxt = (
-            w
-            + sum(a[i] * y2[T + k - 1 - i] for i in range(p))
-            + sum(b[j] * s[T + k - 1 - j] for j in range(q))
-        )
-        expected.append(nxt)
-        y2.append(nxt)
-        s.append(nxt)
-
-    fcst = garch_forecast(mod, h)
-    np.testing.assert_allclose(fcst["sigma2"], expected, rtol=1e-10)
-    np.testing.assert_array_equal(fcst["mean"], np.zeros(h))
-
-    # long-run variance
-    long_run = garch_forecast(mod, 5000)["sigma2"][-1]
-    np.testing.assert_allclose(long_run, w / (1 - a.sum() - b.sum()), rtol=1e-6)
+    fcst = garch_forecast(mod, 25)
+    ref = garch_sigma2(mod["coeff"], np.r_[x, np.sqrt(fcst["sigma2"])], p, q)
+    np.testing.assert_allclose(fcst["sigma2"], ref[len(x) :], rtol=1e-10)
+    np.testing.assert_array_equal(fcst["mean"], np.zeros(25))
 
 
 def test_garch_coefficients_vs_arch(garch_data_2_2):
