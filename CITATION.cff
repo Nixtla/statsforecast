@@ -1,0 +1,45 @@
+cff-version: 1.2.0
+message: "If you use this software or its forecasting models in academic work, please cite the book below."
+type: software
+title: "StatsForecast: Lightning fast forecasting with statistical and econometric models"
+authors:
+  - family-names: Menchero
+    given-names: Mariana  
+  - family-names: Garza
+    given-names: Federico
+  - family-names: Mergenthaler Canseco
+    given-names: Max
+  - family-names: Challú
+    given-names: Cristian
+  - family-names: Olivares
+    given-names: Kin G.
+repository-code: "https://github.com/Nixtla/statsforecast"
+url: "https://nixtlaverse.nixtla.io/statsforecast/"
+license: Apache-2.0
+keywords:
+  - time-series
+  - forecasting
+  - arima
+  - ets
+preferred-citation:
+  type: book
+  title: "Forecasting: Principles and Practice, the Pythonic Way"
+  authors:
+    - family-names: Hyndman
+      given-names: Rob J.
+    - family-names: Athanasopoulos
+      given-names: George
+    - family-names: Garza
+      given-names: Azul
+    - family-names: Challu
+      given-names: Cristian
+    - family-names: Mergenthaler
+      given-names: Max
+    - family-names: Olivares
+      given-names: Kin G.
+  publisher:
+    name: OTexts
+    city: Melbourne
+    country: AU
+  year: 2026
+  url: "https://otexts.com/fpppy/"
