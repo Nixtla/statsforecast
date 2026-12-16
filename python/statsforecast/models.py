@@ -6763,10 +6763,17 @@ class GARCH(_TS):
         y: np.ndarray,
         X: Optional[np.ndarray] = None,
     ) -> np.ndarray:
-        # point forecasts are always zero, so the windows don't need a fit
-        zero = ZeroModel()
-        zero.prediction_intervals = self.prediction_intervals
-        return zero._conformity_scores(y, X)
+        # point forecasts are always zero, so the scores are the absolute held-out
+        # values and the windows don't need a fit
+        y = _ensure_float(y)
+        h = self.prediction_intervals.h  # type: ignore[union-attr]
+        n_windows = self.prediction_intervals.n_windows  # type: ignore[union-attr]
+        n_windows = min(n_windows, (y.size - 1) // h)
+        if n_windows < 2:
+            raise ValueError(
+                f"Prediction intervals settings require at least {2 * h + 1:,} samples, serie has {y.size:,}."
+            )
+        return np.abs(y[-n_windows * h :]).reshape(n_windows, h)
 
     def fit(self, y: np.ndarray, X: Optional[np.ndarray] = None):
         r"""Fit GARCH model.
