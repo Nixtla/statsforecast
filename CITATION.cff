@@ -4,7 +4,7 @@ type: software
 title: "StatsForecast: Lightning fast forecasting with statistical and econometric models"
 authors:
   - family-names: Menchero
-    given-names: Mariana  
+    given-names: Mariana
   - family-names: Garza
     given-names: Federico
   - family-names: Mergenthaler Canseco
