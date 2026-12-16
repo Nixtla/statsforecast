@@ -285,6 +285,15 @@ def test_distribution_prediction_interval_ordering():
         assert np.all(fcst["hi-80"] < fcst["hi-95"]), f"{dist}: hi-80 not < hi-95"
 
 
+def test_ets_aicc_excludes_overparameterized_candidates():
+    # A damped trend with Student's t errors has seven parameters here.
+    y = np.array([12., 11., 14., 13., 17., 15., 16.])
+    fit = ets_f(y, m=1, distribution="t")
+    assert fit["n_params"] + 1 < len(y)
+    assert np.isfinite(fit["aicc"])
+    assert fit["aicc"] > fit["aic"]
+
+
 def test_autoets_distribution():
     """AutoETS threads distribution through fit and predict."""
     from statsforecast.models import AutoETS
