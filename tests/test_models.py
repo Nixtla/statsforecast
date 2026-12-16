@@ -2221,6 +2221,25 @@ def test_garch_fitted_bands_follow_filtered_volatility(model):
         np.testing.assert_allclose(in_sample[f"fitted-lo-{level}"], -width)
 
 
+def test_garch_conformal_scores_do_not_fit_the_windows():
+    # the first window has a single observation, too few to fit a GARCH(2,2)
+    y = np.array([1.0, -2.0, 0.5, 3.0, -1.0])
+    model = GARCH(2, 2, prediction_intervals=ConformalIntervals(h=2, n_windows=2))
+    np.testing.assert_array_equal(
+        model._conformity_scores(y), [[2.0, 0.5], [3.0, 1.0]]
+    )
+
+
+def test_garch_old_fits_ask_for_refit():
+    y = np.random.default_rng(1).standard_normal(100)
+    model = GARCH(prediction_intervals=ConformalIntervals(h=2, n_windows=2)).fit(y)
+    del model.model_["filtered_sigma2"]
+    with pytest.raises(ValueError, match="refit"):
+        model.predict(2, level=[80])
+    with pytest.raises(ValueError, match="refit"):
+        model.predict_in_sample(level=[80])
+
+
 def test_garch_fit_and_forecast_do_not_touch_global_rng():
     y = np.random.default_rng(1).standard_normal(500)
     # a seed the models would not use, so reseeding can't go unnoticed

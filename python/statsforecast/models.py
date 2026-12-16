@@ -6687,7 +6687,17 @@ class DynamicOptimizedTheta(AutoTheta):
         )
 
 
+def _check_garch_refit(model):
+    # fits saved by versions that simulated the forecasts lack this field
+    if "filtered_sigma2" not in model:
+        raise ValueError(
+            "This model was fitted with an older version of statsforecast. "
+            "Please refit it to compute these intervals."
+        )
+
+
 def _add_garch_fitted_pi(res, model, level):
+    _check_garch_refit(model)
     se = np.sqrt(model["filtered_sigma2"])
     se[: max(model["p"], model["q"])] = np.nan
     return _add_fitted_pi(res=res, se=se, level=level)
@@ -6748,6 +6758,16 @@ class GARCH(_TS):
             self.alias = alias + "(" + str(p) + ")"
         self.prediction_intervals = prediction_intervals
 
+    def _conformity_scores(
+        self,
+        y: np.ndarray,
+        X: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        # point forecasts are always zero, so the windows don't need a fit
+        zero = ZeroModel()
+        zero.prediction_intervals = self.prediction_intervals
+        return zero._conformity_scores(y, X)
+
     def fit(self, y: np.ndarray, X: Optional[np.ndarray] = None):
         r"""Fit GARCH model.
 
@@ -6784,6 +6804,7 @@ class GARCH(_TS):
             return res
         level = sorted(level)
         if self.prediction_intervals is not None:
+            _check_garch_refit(self.model_)
             res = self._add_predict_conformal_intervals(res, level)
         else:
             quantiles = _quantiles(level)
@@ -6883,8 +6904,6 @@ class ARCH(GARCH):
     Here $\epsilon_t$ is a sequence of iid random variables with zero mean and unit variance.
     The coefficients must satisfy $w > 0$, $a_i \geq 0$ for all $i$, and
     $\sum_{k=1}^p a_k < 1$.
-    As in GARCH, point forecasts are zero and native multi-step bands are
-    approximate. Use zero-mean observations or residuals from a separate mean model.
 
     References:
         - [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. Econometrica: Journal of the econometric society, 987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)
