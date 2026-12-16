@@ -14,9 +14,6 @@ using Eigen::VectorXd;
 
 VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
                         const Eigen::Ref<const VectorXd> &x, int p, int q) {
-  if (p < 1 || q < 0) {
-    throw std::invalid_argument("compute_sigma2: requires p >= 1 and q >= 0");
-  }
   if (x0.size() < 1 + p + q) {
     throw std::invalid_argument(
         "compute_sigma2: x0 must have at least 1 + p + q elements");
@@ -31,9 +28,9 @@ VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
   VectorXd beta_rev = beta.reverse();
 
   Eigen::Index n = x.size();
-  double backcast = (x.array() - x.mean()).square().mean();
+  double backcast = x.array().square().mean();
   VectorXd sigma2(n);
-  // Use the sample variance to initialize the unobserved variance history.
+  // Use the sample second moment to initialize the unobserved variance history.
   int start = std::max(p, q);
   for (int i = 0; i < start && i < n; ++i) {
     sigma2[i] = backcast;

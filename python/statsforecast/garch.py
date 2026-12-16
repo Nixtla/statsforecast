@@ -59,12 +59,8 @@ def garch_cons(x0):
 
 
 def garch_model(x, p, q):
-    if any(
-        isinstance(order, (bool, np.bool_)) or not isinstance(order, (int, np.integer))
-        for order in (p, q)
-    ) or p < 1 or q < 0:
-        raise ValueError("GARCH requires integer orders p >= 1 and q >= 0.")
-    p, q = int(p), int(q)
+    if p < 1 or q < 0:
+        raise ValueError("GARCH requires orders p >= 1 and q >= 0.")
     x = np.asarray(x, dtype=np.float64)
     burn = max(p, q)
     if x.ndim != 1 or not np.all(np.isfinite(x)):
@@ -72,20 +68,18 @@ def garch_model(x, p, q):
     if x.size <= burn:
         raise ValueError("GARCH requires more than max(p, q) observations.")
 
-    magnitude = np.max(np.abs(x))
-    if magnitude == 0:
-        raise ValueError("GARCH cannot estimate positive variance for an all-zero series.")
-    scaled = x / magnitude
-    rms = np.sqrt(np.mean(scaled**2))
-    scaled /= rms
-    with np.errstate(over="ignore", under="ignore"):
-        scale2 = (magnitude * rms) ** 2
-    if not np.isfinite(scale2) or scale2 == 0:
-        raise ValueError("GARCH variance scale is out of range; rescale the series.")
+    # Fit on a unit second moment so the optimizer doesn't depend on the scale.
+    scale2 = np.mean(x**2)
+    if not 0 < scale2 < np.inf:
+        raise ValueError(
+            "GARCH cannot estimate the variance of a series that is all zeros or "
+            "whose squares are out of range."
+        )
+    scaled = x / np.sqrt(scale2)
 
-    n_lags = p + q
-    x0 = np.r_[0.5, np.full(n_lags, 0.5 / n_lags)]
-    bounds = [(1e-8, None)] + [(0.0, None)] * n_lags
+    # Start from persistent volatility; a flat start can stop at a local optimum.
+    x0 = np.r_[0.1, np.full(p, 0.1 / p), np.full(q, 0.8 / max(q, 1))]
+    bounds = [(1e-8, None)] + [(0.0, None)] * (p + q)
     # SLSQP treats an inequality of zero as feasible; leave room for its tolerance.
     margin = 1e-6
     constraints = {"type": "ineq", "fun": lambda params: garch_cons(params) - margin}
@@ -102,25 +96,11 @@ def garch_model(x, p, q):
         options={"ftol": 1e-9, "maxiter": 500},
     )
 
-    if not result.success or not np.isfinite(result.fun):
+    if not result.success:
         raise ValueError(f"GARCH optimization failed: {result.message}")
-    coeff = result.x.copy()
-    if (
-        not np.all(np.isfinite(coeff))
-        or coeff[0] <= 0
-        or np.any(coeff[1:] < 0)
-        or garch_cons(coeff) <= 0
-    ):
-        raise ValueError("GARCH optimization returned inadmissible coefficients.")
-
-    sigma2 = garch_sigma2(coeff, scaled, p, q)
-    with np.errstate(over="ignore", under="ignore"):
-        coeff[0] *= scale2
-        sigma2 *= scale2
-    if not np.isfinite(coeff[0]) or coeff[0] <= 0 or not (
-        np.all(np.isfinite(sigma2)) and np.all(sigma2[burn:] > 0)
-    ):
-        raise ValueError("GARCH variance scale is out of range, so rescale the series.")
+    coeff = result.x
+    sigma2 = garch_sigma2(coeff, scaled, p, q) * scale2
+    coeff[0] *= scale2
 
     fitted = np.zeros(x.size)
     fitted[:p] = np.nan

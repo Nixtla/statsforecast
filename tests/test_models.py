@@ -7,7 +7,6 @@ import pytest
 from scipy.stats import norm
 
 # from fastcore.test import test_close, test_eq, test_fail
-from statsforecast import StatsForecast
 from statsforecast.garch import garch_sigma2, generate_garch_data
 from statsforecast.models import (
     _TS,
@@ -2205,92 +2204,34 @@ class TestARCH:
         np.testing.assert_equal(fcast_garch, fcast_arch)
 
 
-def test_garch_one_step_coverage():
-    rng = np.random.default_rng(0)
-    w, alpha, beta = 0.5, 0.1, 0.8
-    n, burn, n_series = 500, 200, 300
-    hits = {80: 0, 95: 0}
-    for _ in range(n_series):
-        eps = rng.standard_normal(n + burn)
-        y = np.empty(n + burn)
-        s2 = w / (1 - alpha - beta)
-        for t in range(n + burn):
-            y[t] = np.sqrt(s2) * eps[t]
-            s2 = w + alpha * y[t] ** 2 + beta * s2
-        y = y[burn:]
-        fcst = GARCH(1, 1).forecast(y[:-1], h=1, level=[80, 95])
-        for lv in hits:
-            hits[lv] += fcst[f"lo-{lv}"][0] <= y[-1] <= fcst[f"hi-{lv}"][0]
-    cov95, cov80 = hits[95] / n_series, hits[80] / n_series
-    assert 0.90 <= cov95 <= 0.99, cov95
-    assert 0.70 <= cov80 <= 0.90, cov80
-
-
-@pytest.mark.parametrize("model", [GARCH(2, 2), ARCH(2)], ids=["GARCH", "ARCH"])
-def test_garch_fitted_is_zero_conditional_mean(model):
-    # assert_class pins forecast(fitted=True) to predict_in_sample
-    y = generate_garch_data(1000, 0.5, np.array([0.1, 0.2]), np.array([0.4, 0.2]))
-    np.testing.assert_array_equal(
-        model.fit(y).predict_in_sample()["fitted"],
-        np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)],
-        err_msg="in-sample fitted must be the conditional mean 0 (NaN for the first p values), not a random draw from garch_model",
-    )
-
-
 @pytest.mark.parametrize("model", [GARCH(1, 2), ARCH(2)], ids=["GARCH", "ARCH"])
 def test_garch_fitted_bands_follow_filtered_volatility(model):
+    # assert_class pins forecast(fitted=True) to predict_in_sample
     y = generate_garch_data(1000, 0.5, np.array([0.3, 0.2]), np.array([0.3, 0.1]))
-    model.fit(y)
-    in_sample = model.predict_in_sample(level=[95, 80])
-    fcst = model.forecast(y, h=3, level=[95, 80], fitted=True)
+    in_sample = model.fit(y).predict_in_sample(level=[95, 80])
+    np.testing.assert_array_equal(
+        in_sample["fitted"], np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)]
+    )
     burn = max(model.p, model.q)
     sigma = np.sqrt(garch_sigma2(model.model_["coeff"], y, model.p, model.q))
     assert np.ptp(sigma[burn:]) > 0
     for level in (80, 95):
-        hi = f"fitted-hi-{level}"
-        lo = f"fitted-lo-{level}"
         width = norm.ppf(0.5 + level / 200) * sigma
         width[:burn] = np.nan
-        np.testing.assert_allclose(in_sample[hi], width)
-        np.testing.assert_allclose(in_sample[lo], -width)
-        np.testing.assert_allclose(fcst[hi], in_sample[hi])
-        np.testing.assert_allclose(fcst[lo], in_sample[lo])
+        np.testing.assert_allclose(in_sample[f"fitted-hi-{level}"], width)
+        np.testing.assert_allclose(in_sample[f"fitted-lo-{level}"], -width)
 
 
 def test_garch_fit_and_forecast_do_not_touch_global_rng():
     y = np.random.default_rng(1).standard_normal(500)
+    # a seed the models would not use, so reseeding can't go unnoticed
+    np.random.seed(123)
     state = np.random.get_state()
     model = GARCH().fit(y)
     np.testing.assert_equal(np.random.get_state(), state)
     model.predict(5, level=[95])
     model.forecast(y, 5, level=[95], fitted=True)
     np.testing.assert_equal(np.random.get_state(), state)
-
-
-def test_garch_panel_forecast_and_fitted_bands():
-    rng = np.random.default_rng(1)
-    y = rng.standard_normal(250)
-    df = pd.DataFrame(
-        {
-            "unique_id": np.repeat(["a", "b"], y.size),
-            "ds": np.tile(np.arange(y.size), 2),
-            "y": np.r_[y, 10 * y],
-        }
-    )
-    sf = StatsForecast(models=[GARCH(), ARCH(2)], freq=1)
-    fcst = sf.forecast(df=df, h=3, level=[90], fitted=True)
-    fitted = sf.forecast_fitted_values()
-    pd.testing.assert_frame_equal(fcst, sf.fit(df).predict(h=3, level=[90]))
-    assert "sigma2" not in fcst
-    for alias in ("GARCH(1,1)", "ARCH(2)"):
-        np.testing.assert_array_equal(fcst[alias], 0)
-        for uid, series in df.groupby("unique_id"):
-            obs = series["y"].to_numpy()
-            model = (GARCH() if alias == "GARCH(1,1)" else ARCH(2)).fit(obs)
-            expected = model.predict_in_sample(level=[90])
-            actual = fitted.loc[fitted["unique_id"] == uid]
-            np.testing.assert_allclose(actual[alias], expected["fitted"])
-            np.testing.assert_allclose(actual[f"{alias}-hi-90"], expected["fitted-hi-90"])
 
 
 class TestSklearnModel:

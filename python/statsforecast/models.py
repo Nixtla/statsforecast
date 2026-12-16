@@ -6688,13 +6688,8 @@ class DynamicOptimizedTheta(AutoTheta):
 
 
 def _add_garch_fitted_pi(res, model, level):
-    if "filtered_sigma2" in model:
-        se = np.sqrt(model["filtered_sigma2"])
-        se[: max(model["p"], model["q"])] = np.nan
-    else:
-        # Fallback for fits without filtered_sigma2.
-        residuals = model["actual_residuals"]
-        se = _calculate_sigma(residuals, len(residuals) - 1)
+    se = np.sqrt(model["filtered_sigma2"])
+    se[: max(model["p"], model["q"])] = np.nan
     return _add_fitted_pi(res=res, se=se, level=level)
 
 
@@ -6725,7 +6720,7 @@ class GARCH(_TS):
     The ARCH model is a particular case of the GARCH model when $q=0$.
 
     Fit this model to zero-mean observations or to residuals from a separate
-    mean model. 
+    mean model.
     Point forecasts are zero. The `sigma2` returned by `predict` and `forecast`
     is the expected future conditional variance.
     Native prediction intervals are Gaussian: under normal innovations they
@@ -6774,7 +6769,6 @@ class GARCH(_TS):
         """
         y = _ensure_float(y)
         self.model_ = garch_model(y, p=self.p, q=self.q)
-        self.model_["actual_residuals"] = y - self.model_["fitted"]
         self._store_cs(y, X)
         return self
 
