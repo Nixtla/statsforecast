@@ -1158,6 +1158,7 @@ class _StatsForecast:
         id_col: str = "unique_id",
         time_col: str = "ds",
         target_col: str = "y",
+        gap: int = 0,
     ) -> DataFrame:
         """Perform temporal cross-validation for model evaluation.
 
@@ -1167,15 +1168,16 @@ class _StatsForecast:
         assessment of forecast accuracy and generalization.
 
         Args:
-            h (int): Forecast horizon for each validation window.
+            h (int): Number of forecast observations returned per validation window.
             df (pandas.DataFrame or polars.DataFrame): Input DataFrame containing time series
                 data with columns for series identifiers, timestamps, and target values.
             n_windows (int, optional): Number of validation windows to create. Cannot be
                 specified together with `test_size`.
             step_size (int, optional): Number of time steps between consecutive validation
                 windows. Smaller values create overlapping windows.
-            test_size (int, optional): Total size of the test period. If provided, `n_windows`
-                is computed automatically. Overrides `n_windows` if specified.
+            test_size (int, optional): Total size of the test period, including the gap.
+                If provided, overrides `n_windows` and must equal `h + gap` plus
+                a non-negative multiple of `step_size`.
             input_size (int, optional): Maximum number of training observations to use for
                 each window. If None, uses expanding windows with all available history.
                 If specified, uses rolling windows of fixed size.
@@ -1195,6 +1197,9 @@ class _StatsForecast:
             time_col (str, optional): Name of the column containing timestamps or time
                 indices.
             target_col (str, optional): Name of the column containing the target variable.
+            gap (int, optional): Number of observations between each training cutoff
+                and the start of its validation window. The model forecasts through
+                the gap and returns only the following `h` observations. Defaults to 0.
 
         Returns:
             DataFrame with cross-validation results
@@ -1203,8 +1208,15 @@ class _StatsForecast:
         """
         if n_windows is None and test_size is None:
             raise ValueError("you must define `n_windows` or `test_size`")
+        if h < 1:
+            raise ValueError("`h` must be positive")
+        if not isinstance(gap, (int, np.integer)) or gap < 0:
+            raise ValueError("`gap` must be a non-negative integer")
+        forecast_h = h + int(gap)
         if test_size is None:
-            test_size = h + step_size * (n_windows - 1)
+            test_size = forecast_h + step_size * (n_windows - 1)
+        if test_size < forecast_h:
+            raise ValueError("`test_size` must be at least `h + gap`")
         if prediction_intervals is not None and level is None:
             raise ValueError(
                 "You must specify `level` when using `prediction_intervals`"
@@ -1238,12 +1250,12 @@ class _StatsForecast:
         self._validate_sizes_for_prediction_intervals(
             prediction_intervals=prediction_intervals, offset=test_size
         )
-        _, level = self._parse_X_level(h=h, X=None, level=level)
+        _, level = self._parse_X_level(h=forecast_h, X=None, level=level)
         with self._prediction_intervals_for_call(prediction_intervals):
             if self.n_jobs == 1:
                 res_fcsts = self.ga.cross_validation(
                     models=self.models,
-                    h=h,
+                    h=forecast_h,
                     test_size=test_size,
                     fallback_model=self.fallback_model,
                     step_size=step_size,
@@ -1256,7 +1268,7 @@ class _StatsForecast:
                 )
             else:
                 res_fcsts = self._cross_validation_parallel(
-                    h=h,
+                    h=forecast_h,
                     test_size=test_size,
                     step_size=step_size,
                     input_size=input_size,
@@ -1267,12 +1279,12 @@ class _StatsForecast:
                 )
         if fitted:
             self.cv_fitted_values_ = res_fcsts["fitted"]
-            self.n_cv_ = n_windows
+            self.n_cv_ = self.cv_fitted_values_["idxs"].shape[1]
         fcsts_df = ufp.cv_times(
             times=self.og_dates,
             uids=self.uids,
             indptr=self.ga.indptr,
-            h=h,
+            h=forecast_h,
             test_size=test_size,
             step_size=step_size,
             id_col=id_col,
@@ -1280,10 +1292,13 @@ class _StatsForecast:
         )
         # the cv_times is sorted by window and then id
         fcsts_df = ufp.sort(fcsts_df, [id_col, "cutoff", time_col])
-        fcsts_df = ufp.assign_columns(
-            fcsts_df, res_fcsts["cols"], res_fcsts["forecasts"]
-        )
-        return fcsts_df
+        forecasts = res_fcsts["forecasts"]
+        if gap:
+            # The sorted result has one contiguous block per series and cutoff.
+            rows = np.arange(len(fcsts_df)).reshape(-1, forecast_h)[:, gap:].ravel()
+            fcsts_df = ufp.drop_index_if_pandas(ufp.take_rows(fcsts_df, rows))
+            forecasts = forecasts[rows]
+        return ufp.assign_columns(fcsts_df, res_fcsts["cols"], forecasts)
 
     def cross_validation_fitted_values(self) -> DataFrame:
         """Retrieve in-sample predictions from cross-validation.
@@ -1732,6 +1747,7 @@ class ParallelBackend:
         id_col,
         time_col,
         target_col,
+        gap=0,
     ) -> Any:
         model = _StatsForecast(
             models=models,
@@ -1752,6 +1768,7 @@ class ParallelBackend:
             id_col=id_col,
             time_col=time_col,
             target_col=target_col,
+            gap=gap,
         )
 
 
@@ -1928,6 +1945,7 @@ class StatsForecast(_StatsForecast):
         id_col: str = "unique_id",
         time_col: str = "ds",
         target_col: str = "y",
+        gap: int = 0,
     ) -> DataFrame:
         """Perform temporal cross-validation for model evaluation.
 
@@ -1937,15 +1955,16 @@ class StatsForecast(_StatsForecast):
         assessment of forecast accuracy and generalization.
 
         Args:
-            h (int): Forecast horizon for each validation window.
+            h (int): Number of forecast observations returned per validation window.
             df (DataFrame): Input DataFrame containing time series
                 data with columns for series identifiers, timestamps, and target values.
             n_windows (int, optional): Number of validation windows to create. Cannot be
                 specified together with `test_size`.
             step_size (int, optional): Number of time steps between consecutive validation
                 windows. Smaller values create overlapping windows.
-            test_size (int, optional): Total size of the test period. If provided, `n_windows`
-                is computed automatically. Overrides `n_windows` if specified.
+            test_size (int, optional): Total size of the test period, including the gap.
+                If provided, overrides `n_windows` and must equal `h + gap` plus
+                a non-negative multiple of `step_size`.
             input_size (int, optional): Maximum number of training observations to use for
                 each window. If None, uses expanding windows with all available history.
                 If specified, uses rolling windows of fixed size.
@@ -1965,6 +1984,9 @@ class StatsForecast(_StatsForecast):
             time_col (str, optional): Name of the column containing timestamps or time
                 indices.
             target_col (str, optional): Name of the column containing the target variable.
+            gap (int, optional): Number of observations between each training cutoff
+                and the start of its validation window. The model forecasts through
+                the gap and returns only the following `h` observations. Defaults to 0.
 
         Returns:
             DataFrame with cross-validation results
@@ -1986,10 +2008,15 @@ class StatsForecast(_StatsForecast):
                 id_col=id_col,
                 time_col=time_col,
                 target_col=target_col,
+                gap=gap,
             )
         assert df is not None
         engine = make_execution_engine(infer_by=[df])
         backend = make_backend(engine)
+        # Keep the default call compatible with third-party backends.
+        gap_kwargs = (
+            {} if isinstance(gap, (int, np.integer)) and gap == 0 else {"gap": gap}
+        )
         return backend.cross_validation(
             df=df,
             models=self.models,
@@ -2007,6 +2034,7 @@ class StatsForecast(_StatsForecast):
             id_col=id_col,
             time_col=time_col,
             target_col=target_col,
+            **gap_kwargs,
         )
 
     def _is_native(self, df) -> bool:
