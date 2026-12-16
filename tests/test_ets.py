@@ -456,11 +456,12 @@ def test_class3_interval_width_tracks_forecast():
     assert corr > 0.5, f"interval width/mean correlation {corr:.4f} too low"
 
 
-def test_class3_matches_simulation():
-    """Analytic MNM variance agrees with simulated paths across the whole horizon."""
+@pytest.mark.parametrize("label,model,damped", CLASS3_SPECS)
+def test_class3_matches_simulation(label, model, damped):
+    """Analytic class 3 variance agrees with simulated paths (MNM, MAM, MAdM)."""
     h = 24
     nsim = 20_000
-    mod, args = fit_class3("MNM", False)
+    mod, args = fit_class3(model, damped)
     var = _class3models(h, **args)
 
     error, trend, seasonality, _ = mod["components"]
@@ -491,7 +492,9 @@ def test_class3_matches_simulation():
         paths[k] = y_path
 
     rel_err = np.max(np.abs(var / paths.var(axis=0) - 1))
-    assert rel_err < 0.06, f"analytic variance deviates from simulation by {rel_err:.2%}"
+    assert rel_err < 0.06, (
+        f"{label}: analytic variance deviates from simulation by {rel_err:.2%}"
+    )
 
 
 # Captured from the fixed implementation on AirPassengers (m=12, h=12) and
@@ -503,9 +506,9 @@ expected_class3_var = {
         1360.096714, 1102.476187,  886.853397, 1168.650677,
     ]),
     "MAM": np.array([
-         697.177283,  680.731069,  893.131531,  844.463569,
-         847.824675, 1095.124178, 1365.869500, 1358.976906,
-        1041.877007,  815.211436,  632.588431,  802.507673,
+         697.177283,  680.932789,  893.769764,  845.539182,
+         849.513690, 1098.286562, 1368.112624, 1357.780113,
+        1034.188496,  795.373506,  603.422688,  773.622332,
     ]),
 }  # fmt: skip
 
