@@ -14,6 +14,9 @@ using Eigen::VectorXd;
 
 VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
                         const Eigen::Ref<const VectorXd> &x, int p, int q) {
+  if (p < 0 || q < 0) {
+    throw std::invalid_argument("compute_sigma2: p and q must be non-negative");
+  }
   if (x0.size() < 1 + p + q) {
     throw std::invalid_argument(
         "compute_sigma2: x0 must have at least 1 + p + q elements");
@@ -54,7 +57,8 @@ VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
   return sigma2;
 }
 
-double loglik(const VectorXd &x0, const VectorXd &x, int p, int q) {
+double loglik(const Eigen::Ref<const VectorXd> &x0,
+              const Eigen::Ref<const VectorXd> &x, int p, int q) {
   VectorXd sigma2 = compute_sigma2(x0, x, p, q);
   int start = std::max(p, q);
   if (x.size() <= start) {

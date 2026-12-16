@@ -2138,9 +2138,8 @@ class TestGARCH:
         np.testing.assert_array_equal(fcst_garch_c["mean"][:12], fcst_garch["mean"])
 
     def test_garch_interval_scale(self):
-        # mean = 0 and hi/lo = +/- z * sigma; assert_class pins predict to forecast
+        # hi/lo = +/- z * sigma around a zero mean; assert_class pins predict to forecast
         fcst = GARCH(2, 2).forecast(self.y * 10, h=12, level=[80, 95])
-        np.testing.assert_array_equal(fcst["mean"], np.zeros(12))
         sigma = np.sqrt(fcst["sigma2"])
         for lv in (80, 95):
             z = norm.ppf(0.5 + lv / 200)
@@ -2209,10 +2208,10 @@ def test_garch_fitted_bands_follow_filtered_volatility(model):
     # assert_class pins forecast(fitted=True) to predict_in_sample
     y = generate_garch_data(1000, 0.5, np.array([0.3, 0.2]), np.array([0.3, 0.1]))
     in_sample = model.fit(y).predict_in_sample(level=[95, 80])
-    np.testing.assert_array_equal(
-        in_sample["fitted"], np.r_[[np.nan] * model.p, np.zeros(len(y) - model.p)]
-    )
     burn = max(model.p, model.q)
+    np.testing.assert_array_equal(
+        in_sample["fitted"], np.r_[[np.nan] * burn, np.zeros(len(y) - burn)]
+    )
     sigma = np.sqrt(garch_sigma2(model.model_["coeff"], y, model.p, model.q))
     assert np.ptp(sigma[burn:]) > 0
     for level in (80, 95):

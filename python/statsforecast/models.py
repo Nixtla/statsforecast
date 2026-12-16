@@ -6719,14 +6719,6 @@ class GARCH(_TS):
 
     The ARCH model is a particular case of the GARCH model when $q=0$.
 
-    Fit this model to zero-mean observations or to residuals from a separate
-    mean model.
-    Point forecasts are zero. The `sigma2` returned by `predict` and `forecast`
-    is the expected future conditional variance.
-    Native prediction intervals are Gaussian: under normal innovations they
-    are exact one step ahead conditional on fitted parameters, and approximate
-    at longer horizons because future volatility itself is uncertain.
-
     References:
         - [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. Econometrica: Journal of the econometric society, 987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)
         - [Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. Journal of econometrics, 31(3), 307-327.](https://citeseerx.ist.psu.edu/document?repid=rep1&type=pdf&doi=7da8bfa5295375c1141d797e80065a599153c19d)
@@ -6811,9 +6803,9 @@ class GARCH(_TS):
             level (List[float]): Confidence levels (0-100) for prediction intervals.
 
         Returns:
-            dict: Conditional means `fitted` (NaN for the first `p` values).
-                When requested, fitted bounds use filtered volatility and are
-                NaN for the first `max(p, q)` values.
+            dict: Conditional means `fitted` and, when requested, fitted
+                bounds from the filtered volatility. Both are NaN for the
+                first `max(p, q)` values.
         """
         res = {"fitted": self.model_["fitted"]}
         if level is not None:

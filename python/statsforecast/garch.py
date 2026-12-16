@@ -77,8 +77,10 @@ def garch_model(x, p, q):
         )
     scaled = x / np.sqrt(scale2)
 
-    # Start from persistent volatility; a flat start can stop at a local optimum.
-    x0 = np.r_[0.1, np.full(p, 0.1 / p), np.full(q, 0.8 / max(q, 1))]
+    # Start from persistent volatility at unit variance; a flat start can stop
+    # at a local optimum.
+    lags = np.r_[np.full(p, 0.1 / p), np.full(q, 0.8 / max(q, 1))]
+    x0 = np.r_[1 - lags.sum(), lags]
     bounds = [(1e-8, None)] + [(0.0, None)] * (p + q)
     # SLSQP treats an inequality of zero as feasible; leave room for its tolerance.
     margin = 1e-6
@@ -103,7 +105,7 @@ def garch_model(x, p, q):
     coeff[0] *= scale2
 
     fitted = np.zeros(x.size)
-    fitted[:p] = np.nan
+    fitted[:burn] = np.nan
 
     res = {
         "p": p,
