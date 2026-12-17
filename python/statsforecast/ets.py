@@ -1171,7 +1171,7 @@ def _class3models(
     for i in range(0, h):
         mu[i] = (H1 @ (Mh @ H2.T)).item()
         var[i] = (1 + sigma) * (H21 @ (Vh @ H21.T)).item() + sigma * mu[i] ** 2
-        vecMh = Mh.flatten()
+        vecMh = Mh.flatten(order="F")  # column-major vec(), as in R
         exp1 = np.matmul(F21, np.matmul(Vh, np.transpose(F21)))
         exp2 = np.matmul(F21, np.matmul(Vh, np.transpose(G21)))
         exp3 = np.matmul(G21, np.matmul(Vh, np.transpose(F21)))
