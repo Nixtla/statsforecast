@@ -1,8 +1,10 @@
 import warnings
 
 import numpy as np
+import pandas as pd
 import pytest
 
+from statsforecast import StatsForecast
 from statsforecast.models import ConformalSeasonalPool, SeasonalNaive
 from statsforecast.utils import _conformal_rank
 
@@ -274,3 +276,37 @@ def test_predict_in_sample_uses_orientation_correction():
     fitted = model.model_["fitted"]
     expected_lo = fitted + float(R.min())
     np.testing.assert_allclose(result["fitted-lo-95"], expected_lo)
+
+
+def test_forecast_fitted_intervals_match_predict_in_sample(y_monthly):
+    """forecast(fitted=True, level=...) returns the in-sample bands of predict_in_sample."""
+    level = [95, 80]
+    res = ConformalSeasonalPool(season_length=12).forecast(
+        y_monthly, h=3, level=level, fitted=True
+    )
+    expected = ConformalSeasonalPool(season_length=12).fit(y_monthly).predict_in_sample(
+        level=level
+    )
+    assert {k for k in res if k.startswith("fitted")} == set(expected)
+    for key, values in expected.items():
+        np.testing.assert_array_equal(res[key], values)
+
+
+def test_statsforecast_forecast_fitted_values_with_levels(y_monthly):
+    """Regression for #1368: forecast_fitted_values raised a column length error."""
+    df = pd.DataFrame(
+        {"unique_id": "s", "ds": np.arange(y_monthly.size), "y": y_monthly}
+    )
+    model = ConformalSeasonalPool(season_length=12)
+    sf = StatsForecast(models=[model], freq=1)
+    sf.forecast(df=df, h=3, fitted=True, level=[95, 80])
+    fitted = sf.forecast_fitted_values()
+    alias = model.alias
+    expected = model.fit(y_monthly).predict_in_sample(level=[95, 80])
+    for lv in (80, 95):
+        for side in ("lo", "hi"):
+            np.testing.assert_array_equal(
+                fitted[f"{alias}-{side}-{lv}"].to_numpy(),
+                expected[f"fitted-{side}-{lv}"],
+            )
+    np.testing.assert_array_equal(fitted[alias].to_numpy(), expected["fitted"])
