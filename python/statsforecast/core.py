@@ -1628,7 +1628,7 @@ class _StatsForecast:
         print(f"Saving StatsForecast object of size {converted_size:.2f}{sf_byte}.")
 
         if path is None:
-            datetime_record = dt.datetime.utcnow().strftime("%Y-%m-%d_%H-%M-%S")
+            datetime_record = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d_%H-%M-%S")
             path = f"StatsForecast_{datetime_record}.pkl"
 
         with open(path, "wb") as m_file:
