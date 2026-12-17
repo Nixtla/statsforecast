@@ -72,6 +72,7 @@
         "group": "Model References",
         "pages": [
           "docs/models/adida.html",
+          "docs/models/arch.html",
           "docs/models/arima.html",
           "docs/models/autoarima.html",
           "docs/models/autoces.html",
@@ -84,6 +85,7 @@
           "docs/models/crostonsba.html",
           "docs/models/dynamicoptimizedtheta.html",
           "docs/models/dynamicstandardtheta.html",
+          "docs/models/garch.html",
           "docs/models/holt.html",
           "docs/models/holtwinters.html",
           "docs/models/imapa.html",

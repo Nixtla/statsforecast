@@ -3751,7 +3751,7 @@ Name | Type | Description | Default
 
 Name | Type | Description
 ---- | ---- | -----------
-`dict` | | Point forecasts `mean`, variance forecasts `sigma2`, and `lo-*`/`hi-*` prediction bounds when levels are requested.
+`dict` | | Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
 
 ##### `GARCH.predict_in_sample`
 
@@ -3771,7 +3771,7 @@ Name | Type | Description | Default
 
 Name | Type | Description
 ---- | ---- | -----------
-`dict` | | Conditional means `fitted` and, when requested, fitted bounds from the filtered volatility. Both are NaN for the first `max(p, q)` values.
+`forecasts` | <code>[dict](#dict)</code> | Dictionary with entries `fitted` for point predictions and `level_*` for probabilistic predictions.
 
 ##### `GARCH.forecast`
 
@@ -3798,7 +3798,7 @@ Name | Type | Description | Default
 
 Name | Type | Description
 ---- | ---- | -----------
-`dict` | | Point forecasts `mean`, variance forecasts `sigma2`, and `lo-*`/`hi-*` prediction bounds when levels are requested. If `fitted=True`, also returns in-sample predictions and any requested fitted bounds, as in `predict_in_sample`.
+`forecasts` | <code>[dict](#dict)</code> | Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
 
 ### ARCH
 
@@ -3826,8 +3826,7 @@ with
 ```
 
 Here $\\epsilon_t$ is a sequence of iid random variables with zero mean and unit variance.
-The coefficients must satisfy $w > 0$, $a_i \\geq 0$ for all $i$, and
-$\\sum\_{k=1}^p a_k < 1$.
+The coefficients $w$ and $a_i$, $i=1,...,p$ must be nonnegative and $\\sum\_{k=1}^p a_k < 1$.
 
 <details class="references" open markdown="1">
 <summary>References</summary>
@@ -4227,21 +4226,19 @@ forecasts = sf.forecast(df=hourly_df, h=168)
 
 ### ARCH/GARCH for Volatility
 
-ARCH and GARCH model the time-varying conditional variance of a series whose conditional mean is zero. Use zero-conditional-mean returns, or residuals from a separate mean model, as `y`. The point forecast of `y` is then zero at every horizon.
-
 ```python
 from statsforecast import StatsForecast
-from statsforecast.models import ARCH, GARCH
+from statsforecast.models import GARCH, ARCH
 
-sf = StatsForecast(models=[GARCH(p=1, q=1), ARCH(p=1)], freq="D")
-forecasts = sf.forecast(df=financial_df, h=30, level=[80, 95])
+# Models for financial data with volatility
+volatility_models = [
+    GARCH(p=1, q=1),
+    ARCH(p=1)
+]
 
-# Use the model directly to get variance forecasts for a single series.
-result = GARCH().forecast(zero_mean_returns, h=30)
-volatility = result["sigma2"] ** 0.5
+sf = StatsForecast(models=volatility_models, freq='D')
+forecasts = sf.forecast(df=financial_df, h=30)
 ```
-
-`sigma2` is the forecast of the future conditional variance. It is returned by the model's `predict` and `forecast` methods, not by the panel DataFrame.
 
 ### Using Scikit-learn Models
 
