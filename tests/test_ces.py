@@ -1,5 +1,6 @@
 # fmt: off
 import numpy as np
+from scipy.stats import norm
 from statsforecast.ces import (
     FULL,
     NONE,
@@ -13,6 +14,7 @@ from statsforecast.ces import (
     forward_ces,
     initparamces,
     initstate,
+    simulate_ces,
     switch_ces,
 )
 from statsforecast.utils import AirPassengers as ap
@@ -304,3 +306,33 @@ class TestCES:
         # Less than two seasonal periods removes seasonal component
         res_short = auto_ces(np.arange(23, dtype=np.float64), m=self.m)
         assert res_short['seasontype'] == 'N'
+
+    def test_interval_width_follows_state_space_variance(self):
+        """Prediction intervals and simulated paths carry the innovations forward.
+
+        For y_t = l_{t-1} + e_t and (l_t, c_t)' = F (l_{t-1}, c_{t-1})' + g e_t
+        the h-step forecast variance is sigma2 * (1 + sum_{j<h} (w' F^{j-1} g)^2).
+        The simple seasonal model runs the same recursion at lag m, and the
+        partial seasonal model adds beta_0 at every multiple of m.
+        """
+        h = 30
+        z = norm.ppf(0.9)
+        for seasontype in ['N', 'S', 'P']:
+            res = auto_ces(ap, m=self.m, model=seasontype)
+            a0, a1 = res['par']['alpha_0'], res['par']['alpha_1']
+            F = np.array([[1.0, a1 - 1.0], [1.0, 1.0 - a0]])
+            g = np.array([a0 - a1, a0 + a1])
+            lag = self.m if seasontype == 'S' else 1
+            psi = np.zeros(h)
+            for j in range(lag, h, lag):
+                psi[j] = np.linalg.matrix_power(F, j // lag - 1)[0] @ g
+            if seasontype == 'P':
+                psi[self.m::self.m] += res['par']['beta_0']
+            expected_sd = np.sqrt(res['sigma2'] * (1 + np.cumsum(psi**2)))
+
+            fcst = forecast_ces(res, h=h, level=[80])
+            sd = (fcst['hi-80'] - fcst['lo-80']) / (2 * z)
+            np.testing.assert_allclose(sd, expected_sd, rtol=0.05)
+
+            paths = simulate_ces(res, h=h, n_paths=5000, seed=0)
+            np.testing.assert_allclose(paths.std(axis=0), expected_sd, rtol=0.05)
