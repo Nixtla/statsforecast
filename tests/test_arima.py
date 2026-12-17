@@ -1943,3 +1943,33 @@ def test_css_unit_root_with_fixed_coefficients_fits():
     # CSS doesn't use the initial state covariance, R fits this too
     fit = arima(ap, order=(1, 0, 0), method="CSS", fixed=[1.0, np.nan])
     assert np.isfinite(fit["sigma2"])
+
+
+_NCOND_Y = np.array(
+    [9.3084, 9.1549, 9.2440, 9.1226, 9.1668, 9.1924,
+     9.3353, 9.3425, 9.4647, 9.4618, 9.5476, 9.5112]
+)  # fmt: skip
+
+
+def test_arima_ncond_exceeding_length_raises_value_error():
+    # ncond = p + d + m * (P + D) = 3 + 2 + 4 * (1 + 1) = 13 > 12 observations
+    with pytest.raises(ValueError, match="ncond"):
+        arima(_NCOND_Y, order=(3, 2, 0), seasonal={"order": (1, 1, 0), "period": 4})
+
+
+def test_myarima_skips_candidate_when_ncond_exceeds_length():
+    # regression test for #1371: the candidate must be skipped (ic=inf),
+    # not abort the whole AutoARIMA search
+    fit = arima_module.myarima(
+        _NCOND_Y,
+        order=(3, 2, 0),
+        seasonal={"order": (1, 1, 0), "period": 4},
+        constant=False,
+    )
+    assert fit["ic"] == np.inf
+
+
+def test_autoarima_short_series_seasonal_does_not_raise():
+    model = AutoARIMAModel(season_length=4).fit(_NCOND_Y)
+    mean = model.predict(h=4)["mean"]
+    np.testing.assert_allclose(np.round(mean, 4), [9.5898, 9.5433, 9.5855, 9.5055])
