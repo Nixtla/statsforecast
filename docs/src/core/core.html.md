@@ -77,6 +77,37 @@ fcst = StatsForecast(
 cv_df = fcst.cross_validation(df=panel_df, h=14, n_windows=2)
 ```
 
+### Cross-Validation with Delayed Actuals
+
+If monthly billing actuals are available one month late, use `gap=1` to
+backtest from the latest available actual and score the following two months
+at the same lead times as in production.
+
+```python
+import pandas as pd
+from statsforecast import StatsForecast
+from statsforecast.models import SeasonalNaive
+
+monthly_data = pd.DataFrame(
+    {
+        "unique_id": "billings",
+        "ds": pd.date_range("2023-05-01", periods=36, freq="MS"),
+        "y": [
+            100_000 + 1_000 * month + 20_000 * (month % 12 == 7)
+            for month in range(36)
+        ],
+    }
+)
+sf = StatsForecast(models=[SeasonalNaive(season_length=12)], freq="MS")
+cv_df = sf.cross_validation(df=monthly_data, h=2, gap=1, n_windows=3)
+```
+
+For a January training cutoff, the model forecasts February through April.
+The output returns March and April with January as the cutoff. If you provide
+`test_size`, include the gap in that total. Supply only future regressors that
+would be available at each cutoff. To use conformal intervals, set their
+calibration horizon to `h + gap` so the intervals use the same forecast leads.
+
 ### Prediction Intervals
 
 ```python

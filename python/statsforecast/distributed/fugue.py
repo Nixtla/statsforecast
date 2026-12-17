@@ -405,6 +405,7 @@ class FugueBackend(ParallelBackend):
         id_col,
         time_col,
         target_col,
+        gap=0,
     ) -> pd.DataFrame:
         model = _StatsForecast(
             models=models,
@@ -426,6 +427,7 @@ class FugueBackend(ParallelBackend):
             id_col=id_col,
             time_col=time_col,
             target_col=target_col,
+            gap=gap,
         )
         return result
 
@@ -448,6 +450,7 @@ class FugueBackend(ParallelBackend):
         id_col: str,
         time_col: str,
         target_col: str,
+        gap: int = 0,
     ) -> Any:
         """Temporal Cross-Validation with core.StatsForecast and FugueBackend.
 
@@ -465,10 +468,10 @@ class FugueBackend(ParallelBackend):
             freq (str or int): Frequency of the time series data. Must be a valid pandas or polars offset alias (e.g., 'D' for daily, 'ME' for monthly, 'h' for hourly), or an integer representing the number of observations per cycle.
             models (List[Any]): List of instantiated StatsForecast model objects. Each model should implement the forecast interface. Models must have unique names, which can be set using the `alias` parameter.
             fallback_model (Any, optional): Model to use when a primary model fails during fitting or forecasting. Only works with the `forecast` and `cross_validation` methods. If None, exceptions from failing models will be raised.
-            h (int): Forecast horizon for each validation window.
+            h (int): Number of forecast observations returned per validation window.
             n_windows (int, optional): Number of validation windows to create. Cannot be specified together with `test_size`.
             step_size (int, optional): Number of time steps between consecutive validation windows. Smaller values create overlapping windows.
-            test_size (int, optional): Total size of the test period. If provided, `n_windows` is computed automatically. Overrides `n_windows` if specified.
+            test_size (int, optional): Total size of the test period, including the gap. If provided, `n_windows` is computed automatically. Overrides `n_windows` if specified.
             input_size (int, optional): Maximum number of training observations to use for each window. If None, uses expanding windows with all available history. If specified, uses rolling windows of fixed size.
             level (List[float], optional): Confidence levels between 0 and 100 for prediction intervals (e.g., [80, 95]).
             refit (bool or int, optional): Controls model refitting frequency. If True, refits models for every window. If False, fits once and uses the forward method. If an integer n, refits every n windows. Models must implement the `forward` method when refit is not True.
@@ -477,6 +480,9 @@ class FugueBackend(ParallelBackend):
             id_col (str, optional): Name of the column containing unique identifiers for each time series. Defaults to 'unique_id'.
             time_col (str, optional): Name of the column containing timestamps or time indices. Defaults to 'ds'.
             target_col (str, optional): Name of the column containing the target variable. Defaults to 'y'.
+            gap (int, optional): Number of observations between each training cutoff
+                and the start of its validation window. The model forecasts through
+                the gap and returns only the following `h` observations. Defaults to 0.
 
         Returns:
             pandas.DataFrame: DataFrame, with `models` columns for point predictions and probabilistic predictions for all fitted `models`.
@@ -513,6 +519,7 @@ class FugueBackend(ParallelBackend):
                 id_col=id_col,
                 time_col=time_col,
                 target_col=target_col,
+                gap=gap,
             ),
             schema=schema,
             partition={"by": id_col},
