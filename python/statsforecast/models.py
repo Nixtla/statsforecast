@@ -6687,6 +6687,22 @@ class DynamicOptimizedTheta(AutoTheta):
         )
 
 
+def _check_garch_refit(model):
+    # fits saved by versions that simulated the forecasts lack this field
+    if "filtered_sigma2" not in model:
+        raise ValueError(
+            "This model was fitted with an older version of statsforecast. "
+            "Please refit it to compute these intervals."
+        )
+
+
+def _add_garch_fitted_pi(res, model, level):
+    _check_garch_refit(model)
+    se = np.sqrt(model["filtered_sigma2"])
+    se[: max(model["p"], model["q"])] = np.nan
+    return _add_fitted_pi(res=res, se=se, level=level)
+
+
 class GARCH(_TS):
     r"""Generalized Autoregressive Conditional Heteroskedasticity (GARCH) model.
 
@@ -6742,6 +6758,23 @@ class GARCH(_TS):
             self.alias = alias + "(" + str(p) + ")"
         self.prediction_intervals = prediction_intervals
 
+    def _conformity_scores(
+        self,
+        y: np.ndarray,
+        X: Optional[np.ndarray] = None,
+    ) -> np.ndarray:
+        # point forecasts are always zero, so the scores are the absolute held-out
+        # values and the windows don't need a fit
+        y = _ensure_float(y)
+        h = self.prediction_intervals.h  # type: ignore[union-attr]
+        n_windows = self.prediction_intervals.n_windows  # type: ignore[union-attr]
+        n_windows = min(n_windows, (y.size - 1) // h)
+        if n_windows < 2:
+            raise ValueError(
+                f"Prediction intervals settings require at least {2 * h + 1:,} samples, serie has {y.size:,}."
+            )
+        return np.abs(y[-n_windows * h :]).reshape(n_windows, h)
+
     def fit(self, y: np.ndarray, X: Optional[np.ndarray] = None):
         r"""Fit GARCH model.
 
@@ -6755,7 +6788,6 @@ class GARCH(_TS):
         """
         y = _ensure_float(y)
         self.model_ = garch_model(y, p=self.p, q=self.q)
-        self.model_["actual_residuals"] = y - self.model_["fitted"]
         self._store_cs(y, X)
         return self
 
@@ -6770,7 +6802,8 @@ class GARCH(_TS):
             level (List[float]): Confidence levels (0-100) for prediction intervals.
 
         Returns:
-            dict: Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
+            dict: Point forecasts `mean`, variance forecasts `sigma2`, and
+                `lo-*`/`hi-*` prediction bounds when levels are requested.
         """
         fcst = garch_forecast(self.model_, h)
         res = {"mean": fcst["mean"], "sigma2": fcst["sigma2"]}
@@ -6778,6 +6811,7 @@ class GARCH(_TS):
             return res
         level = sorted(level)
         if self.prediction_intervals is not None:
+            _check_garch_refit(self.model_)
             res = self._add_predict_conformal_intervals(res, level)
         else:
             quantiles = _quantiles(level)
@@ -6797,13 +6831,13 @@ class GARCH(_TS):
             level (List[float]): Confidence levels (0-100) for prediction intervals.
 
         Returns:
-            forecasts (dict): Dictionary with entries `fitted` for point predictions and `level_*` for probabilistic predictions.
+            dict: Conditional means `fitted` and, when requested, fitted
+                bounds from the filtered volatility. Both are NaN for the
+                first `max(p, q)` values.
         """
         res = {"fitted": self.model_["fitted"]}
         if level is not None:
-            residuals = self.model_["actual_residuals"]
-            se = _calculate_sigma(residuals, len(residuals) - 1)
-            res = _add_fitted_pi(res=res, se=se, level=level)
+            res = _add_garch_fitted_pi(res, self.model_, level)
         return res
 
     def forecast(
@@ -6828,7 +6862,10 @@ class GARCH(_TS):
             fitted (bool): Whether or not returns insample predictions.
 
         Returns:
-            forecasts (dict): Dictionary with entries `mean` for point predictions and `level_*` for probabilistic predictions.
+            dict: Point forecasts `mean`, variance forecasts `sigma2`, and
+                `lo-*`/`hi-*` prediction bounds when levels are requested.
+                If `fitted=True`, also returns in-sample predictions and any
+                requested fitted bounds, as in `predict_in_sample`.
         """
         y = _ensure_float(y)
         mod = garch_model(y, p=self.p, q=self.q)
@@ -6851,8 +6888,7 @@ class GARCH(_TS):
                 hi = {f"hi-{l}": hi[:, i] for i, l in enumerate(level)}
                 res = {**res, **lo, **hi}
             if fitted:
-                se = _calculate_sigma(y - mod["fitted"], len(y) - 1)
-                res = _add_fitted_pi(res=res, se=se, level=level)
+                res = _add_garch_fitted_pi(res, mod, level)
         return res
 
 
@@ -6873,7 +6909,8 @@ class ARCH(GARCH):
     ```
 
     Here $\epsilon_t$ is a sequence of iid random variables with zero mean and unit variance.
-    The coefficients $w$ and $a_i$, $i=1,...,p$ must be nonnegative and $\sum_{k=1}^p a_k < 1$.
+    The coefficients must satisfy $w > 0$, $a_i \geq 0$ for all $i$, and
+    $\sum_{k=1}^p a_k < 1$.
 
     References:
         - [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. Econometrica: Journal of the econometric society, 987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)

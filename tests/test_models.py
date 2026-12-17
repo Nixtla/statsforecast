@@ -7,7 +7,7 @@ import pytest
 from scipy.stats import norm
 
 # from fastcore.test import test_close, test_eq, test_fail
-from statsforecast.garch import generate_garch_data
+from statsforecast.garch import garch_sigma2, generate_garch_data
 from statsforecast.models import (
     _TS,
     ADIDA,
@@ -2138,13 +2138,13 @@ class TestGARCH:
         np.testing.assert_array_equal(fcst_garch_c["mean"][:12], fcst_garch["mean"])
 
     def test_garch_interval_scale(self):
-        # hi/lo = mean +/- z * sigma
-        y = self.y * 10
-        fcst = GARCH(2, 2).forecast(y, h=12, level=[95])
-        z = norm.ppf(0.975)
+        # hi/lo = +/- z * sigma around a zero mean; assert_class pins predict to forecast
+        fcst = GARCH(2, 2).forecast(self.y * 10, h=12, level=[80, 95])
         sigma = np.sqrt(fcst["sigma2"])
-        np.testing.assert_allclose((fcst["hi-95"] - fcst["mean"]) / sigma, z)
-        np.testing.assert_allclose((fcst["mean"] - fcst["lo-95"]) / sigma, z)
+        for lv in (80, 95):
+            z = norm.ppf(0.5 + lv / 200)
+            np.testing.assert_allclose(fcst[f"hi-{lv}"] / sigma, z)
+            np.testing.assert_allclose(fcst[f"lo-{lv}"] / sigma, -z)
 
 
 # h = 100
@@ -2201,6 +2201,55 @@ class TestARCH:
         fcast_arch = arch.forecast(self.y, h=12, level=[90, 80], fitted=True)
 
         np.testing.assert_equal(fcast_garch, fcast_arch)
+
+
+@pytest.mark.parametrize("model", [GARCH(1, 2), ARCH(2)], ids=["GARCH", "ARCH"])
+def test_garch_fitted_bands_follow_filtered_volatility(model):
+    # assert_class pins forecast(fitted=True) to predict_in_sample
+    y = generate_garch_data(1000, 0.5, np.array([0.3, 0.2]), np.array([0.3, 0.1]))
+    in_sample = model.fit(y).predict_in_sample(level=[95, 80])
+    burn = max(model.p, model.q)
+    np.testing.assert_array_equal(
+        in_sample["fitted"], np.r_[[np.nan] * burn, np.zeros(len(y) - burn)]
+    )
+    sigma = np.sqrt(garch_sigma2(model.model_["coeff"], y, model.p, model.q))
+    assert np.ptp(sigma[burn:]) > 0
+    for level in (80, 95):
+        width = norm.ppf(0.5 + level / 200) * sigma
+        width[:burn] = np.nan
+        np.testing.assert_allclose(in_sample[f"fitted-hi-{level}"], width)
+        np.testing.assert_allclose(in_sample[f"fitted-lo-{level}"], -width)
+
+
+def test_garch_conformal_scores_do_not_fit_the_windows():
+    # the first window has a single observation, too few to fit a GARCH(2,2)
+    y = np.array([1.0, -2.0, 0.5, 3.0, -1.0])
+    model = GARCH(2, 2, prediction_intervals=ConformalIntervals(h=2, n_windows=2))
+    np.testing.assert_array_equal(
+        model._conformity_scores(y), [[2.0, 0.5], [3.0, 1.0]]
+    )
+
+
+def test_garch_old_fits_ask_for_refit():
+    y = np.random.default_rng(1).standard_normal(100)
+    model = GARCH(prediction_intervals=ConformalIntervals(h=2, n_windows=2)).fit(y)
+    del model.model_["filtered_sigma2"]
+    with pytest.raises(ValueError, match="refit"):
+        model.predict(2, level=[80])
+    with pytest.raises(ValueError, match="refit"):
+        model.predict_in_sample(level=[80])
+
+
+def test_garch_fit_and_forecast_do_not_touch_global_rng():
+    y = np.random.default_rng(1).standard_normal(500)
+    # a seed the models would not use, so reseeding can't go unnoticed
+    np.random.seed(123)
+    state = np.random.get_state()
+    model = GARCH().fit(y)
+    np.testing.assert_equal(np.random.get_state(), state)
+    model.predict(5, level=[95])
+    model.forecast(y, 5, level=[95], fitted=True)
+    np.testing.assert_equal(np.random.get_state(), state)
 
 
 class TestSklearnModel:

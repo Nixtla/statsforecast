@@ -1,7 +1,8 @@
 #define _USE_MATH_DEFINES
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
-#include <tuple>
 
 #include <Eigen/Dense>
 #include <pybind11/eigen.h>
@@ -13,6 +14,9 @@ using Eigen::VectorXd;
 
 VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
                         const Eigen::Ref<const VectorXd> &x, int p, int q) {
+  if (p < 0 || q < 0) {
+    throw std::invalid_argument("compute_sigma2: p and q must be non-negative");
+  }
   if (x0.size() < 1 + p + q) {
     throw std::invalid_argument(
         "compute_sigma2: x0 must have at least 1 + p + q elements");
@@ -27,13 +31,12 @@ VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
   VectorXd beta_rev = beta.reverse();
 
   Eigen::Index n = x.size();
-  double unconditional_var = (x.array() - x.mean()).square().mean();
-  VectorXd sigma2 = VectorXd::Constant(n, std::numeric_limits<double>::quiet_NaN());
-  // Initialize all slots up to max(p,q) with unconditional variance so that
-  // the beta sum in early iterations does not skip NaN entries silently.
+  double backcast = x.array().square().mean();
+  VectorXd sigma2(n);
+  // Use the sample second moment to initialize the unobserved variance history.
   int start = std::max(p, q);
   for (int i = 0; i < start && i < n; ++i) {
-    sigma2[i] = unconditional_var;
+    sigma2[i] = backcast;
   }
   for (Eigen::Index k = start; k < n; ++k) {
     double psum = 0.0;
@@ -45,10 +48,7 @@ VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
     if (q != 0) {
       double qsum = 0.0;
       for (int j = 0; j < q; ++j) {
-        double sv = sigma2[k - q + j];
-        if (!std::isnan(sv)) {
-          qsum += beta_rev[j] * sv;
-        }
+        qsum += beta_rev[j] * sigma2[k - q + j];
       }
       result += qsum;
     }
@@ -57,38 +57,30 @@ VectorXd compute_sigma2(const Eigen::Ref<const VectorXd> &x0,
   return sigma2;
 }
 
-double loglik(const VectorXd &x0, const VectorXd &x, int p, int q) {
+double loglik(const Eigen::Ref<const VectorXd> &x0,
+              const Eigen::Ref<const VectorXd> &x, int p, int q) {
   VectorXd sigma2 = compute_sigma2(x0, x, p, q);
-
-  // z = x - nanmean(x)
-  double mean_x = 0.0;
-  int count = 0;
-  for (Eigen::Index i = 0; i < x.size(); ++i) {
-    if (!std::isnan(x[i])) {
-      mean_x += x[i];
-      count++;
-    }
-  }
-  if (count == 0) {
+  int start = std::max(p, q);
+  if (x.size() <= start) {
     return std::numeric_limits<double>::infinity();
   }
-  mean_x /= count;
 
-  double ll = 0.0;
-  int start = std::max(p, q);
+  const double log_2pi = std::log(2.0 * M_PI);
+  double nll = 0.0;
   for (Eigen::Index k = start; k < x.size(); ++k) {
     double s2 = sigma2[k];
-    if (s2 == 0.0) {
-      s2 = 1e-10;
+    if (!std::isfinite(s2) || s2 <= 0.0) {
+      return std::numeric_limits<double>::infinity();
     }
-    double z = x[k] - mean_x;
-    ll -= 0.5 * (std::log(2.0 * M_PI) + std::log(s2) + (z * z) / s2);
+    // The documented model has mean zero, so x is already the innovation.
+    double z = x[k] / std::sqrt(s2);
+    nll += 0.5 * (log_2pi + std::log(s2) + z * z);
   }
-  return -ll; // negative log-likelihood for minimization
+  return std::isfinite(nll) ? nll : std::numeric_limits<double>::infinity();
 }
 
 double constraint_value(const VectorXd &x0) {
-  // alpha + beta < 1 constraint: returns 1 - sum(x0[1:])
+  // Stationarity slack before the optimizer's numerical margin.
   return 1.0 - x0.tail(x0.size() - 1).sum();
 }
 
