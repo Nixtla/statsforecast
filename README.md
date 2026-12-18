@@ -217,7 +217,7 @@ To refer to the software specifically, you can also cite:
 
 ```bibtex
 @misc{garza2022statsforecast,
-    author={Challu, Cristian and Garza, Azul and Mergenthaler, Max and Olivares, Kin G.},
+    author={Azul Garza, Max Mergenthaler, Cristian Challu, Kin G. Olivares},
     title = {{StatsForecast}: Lightning fast forecasting with statistical and econometric models},
     year={2022},
     howpublished={{PyCon} Salt Lake City, Utah, US 2022},

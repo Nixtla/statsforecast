@@ -3,12 +3,12 @@ message: "If you use this software or its forecasting models in academic work, p
 type: software
 title: "StatsForecast: Lightning fast forecasting with statistical and econometric models"
 authors:
-  - family-names: Challu
-    given-names: Cristian
   - family-names: Garza
     given-names: Azul
   - family-names: Mergenthaler
     given-names: Max
+  - family-names: Challu
+    given-names: Cristian
   - family-names: Olivares
     given-names: Kin G.
 repository-code: "https://github.com/Nixtla/statsforecast"
