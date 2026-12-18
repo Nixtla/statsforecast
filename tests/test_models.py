@@ -1,3 +1,4 @@
+import pickle
 from datetime import date, timedelta
 
 import matplotlib.pyplot as plt
@@ -866,6 +867,28 @@ class TestSeasonalES:
             )
             == "SeasESOpt_custom"
         )
+
+
+@pytest.mark.parametrize(
+    "model_cls, kwargs",
+    [
+        (SimpleExponentialSmoothingOptimized, {}),
+        (SeasonalExponentialSmoothingOptimized, {"season_length": 12}),
+    ],
+)
+def test_ses_optimized_state_without_tol(model_cls, kwargs):
+    # models pickled before `tol` was added have no such attribute
+    expected = model_cls(**kwargs).fit(ap)
+    legacy = model_cls(**kwargs).fit(ap)
+    del legacy.__dict__["tol"]
+    restored = pickle.loads(pickle.dumps(legacy))
+    assert "tol" not in restored.__dict__
+    np.testing.assert_array_equal(
+        restored.forecast(ap, h=12)["mean"], expected.forecast(ap, h=12)["mean"]
+    )
+    np.testing.assert_array_equal(
+        restored.fit(ap).model_["alpha"], expected.model_["alpha"]
+    )
 
 
 @pytest.mark.parametrize(

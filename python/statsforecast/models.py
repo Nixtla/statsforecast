@@ -2613,6 +2613,9 @@ class SimpleExponentialSmoothingOptimized(_TS):
             Larger values fit faster at the cost of a less precise $\alpha$.
     """
 
+    # class default so models pickled before `tol` existed keep working
+    tol: float = 1e-12
+
     def __init__(
         self,
         alias: str = "SESOpt",
@@ -3068,6 +3071,9 @@ def _seasonal_ses_optimized(
 
 
 class SeasonalExponentialSmoothingOptimized(_TS):
+    # class default so models pickled before `tol` existed keep working
+    tol: float = 1e-12
+
     def __init__(
         self,
         season_length: int,
