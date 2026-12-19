@@ -1943,3 +1943,297 @@ def test_css_unit_root_with_fixed_coefficients_fits():
     # CSS doesn't use the initial state covariance, R fits this too
     fit = arima(ap, order=(1, 0, 0), method="CSS", fixed=[1.0, np.nan])
     assert np.isfinite(fit["sigma2"])
+
+
+# ---------------------------------------------------------------------------
+# Issue #1235: dropping unidentifiable / collinear xreg in auto_arima_f
+# ---------------------------------------------------------------------------
+
+
+def _model_auto_arima(**kwargs):
+    from statsforecast.models import AutoARIMA as ModelAutoARIMA
+
+    return ModelAutoARIMA(**kwargs)
+
+
+def test_auto_arima_drops_constant_xreg_when_differenced():
+    """A constant column becomes zero for d >= 1 and must be dropped with a warning."""
+    rng = np.random.default_rng(1235)
+    y = 100.0 + np.arange(80) * 0.2 + rng.normal(size=80)
+    x = rng.normal(size=80)
+    x_future = np.array([0.2, -0.3, 0.5])
+
+    clean = _model_auto_arima(
+        d=1, D=0, seasonal=False, allowdrift=False,
+        max_p=1, max_q=1, start_p=0, start_q=0, nmodels=10,
+    ).fit(y, X=x[:, None])
+    # Put the constant FIRST to ensure kept-column mapping selects index 1, not 0.
+    X_with_const = np.column_stack([np.full(80, 33.0), x])
+    X_future_with_const = np.column_stack([np.full(3, 33.0), x_future])
+    with pytest.warns(UserWarning, match=r"index \[0\]"):
+        dirty = _model_auto_arima(
+            d=1, D=0, seasonal=False, allowdrift=False,
+            max_p=1, max_q=1, start_p=0, start_q=0, nmodels=10,
+        ).fit(y, X=X_with_const)
+
+    assert list(dirty.model_["xreg_cols"]) == [1]
+    assert dirty.model_["arma"] == clean.model_["arma"]
+    assert dirty.model_["coef"].keys() == clean.model_["coef"].keys()
+    np.testing.assert_allclose(
+        dirty.model_["coef"]["ex_1"], clean.model_["coef"]["ex_1"], rtol=1e-6
+    )
+    np.testing.assert_allclose(
+        dirty.predict(3, X=X_future_with_const)["mean"],
+        clean.predict(3, X=x_future[:, None])["mean"],
+        rtol=1e-6,
+    )
+    # forward() must filter X and X_future and preserve the mapping for predict().
+    y_new = y[-20:]
+    X_new_clean = x[-20:, None]
+    X_new_dirty = X_with_const[-20:]
+    np.testing.assert_allclose(
+        dirty.forward(y_new, h=3, X=X_new_dirty, X_future=X_future_with_const)["mean"],
+        clean.forward(y_new, h=3, X=X_new_clean, X_future=x_future[:, None])["mean"],
+        rtol=1e-6,
+    )
+    # simulate() must use column 1 (not silently slice column 0).
+    sim_clean = clean.simulate(h=3, n_paths=200, X_future=x_future[:, None], seed=7)
+    sim_dirty = dirty.simulate(
+        h=3, n_paths=200, X_future=X_future_with_const, seed=7
+    )
+    np.testing.assert_allclose(sim_dirty, sim_clean, rtol=1e-6)
+    # Mismatched future column count must still raise.
+    with pytest.raises(ValueError, match="Expected 2 exogenous regressor"):
+        dirty.predict(3, X=x_future[:, None])
+
+
+def test_auto_arima_drops_all_static_features_and_matches_univariate():
+    """Dropping every constant static regressor yields the same fit as X=None."""
+    from statsforecast.utils import generate_series
+
+    series = generate_series(1, n_static_features=2)
+    y = series["y"].to_numpy(dtype=np.float64)
+    X = series[["static_0", "static_1"]].to_numpy(dtype=np.float64)
+
+    ref = _model_auto_arima(season_length=7).fit(y)
+    with pytest.warns(UserWarning, match=r"index \[0, 1\]"):
+        mod = _model_auto_arima(season_length=7).fit(y, X=X)
+
+    assert mod.model_["xreg"] is None
+    assert len(mod.model_["xreg_cols"]) == 0
+    assert mod.model_["arma"] == ref.model_["arma"]
+    np.testing.assert_allclose(
+        mod.predict(7, X=X[:7])["mean"], ref.predict(7)["mean"], rtol=1e-6
+    )
+    # Chained forward() and simulate() accept the original 2-column X_future.
+    np.testing.assert_allclose(
+        mod.forward(y[-30:], h=7, X=X[-30:], X_future=X[:7])["mean"],
+        ref.forward(y[-30:], h=7)["mean"],
+        rtol=1e-6,
+    )
+    np.testing.assert_allclose(
+        mod.simulate(h=7, n_paths=100, X_future=X[:7], seed=3),
+        ref.simulate(h=7, n_paths=100, seed=3),
+        rtol=1e-6,
+    )
+    # forecast() shortcut must work identically.
+    with pytest.warns(UserWarning, match=r"index \[0, 1\]"):
+        fc = _model_auto_arima(season_length=7).forecast(y=y, h=7, X=X, X_future=X[:7])
+    np.testing.assert_allclose(fc["mean"], ref.predict(7)["mean"], rtol=1e-6)
+
+
+@pytest.mark.parametrize("dtype", [np.float64, np.float32])
+def test_auto_arima_drops_collinear_xreg(dtype):
+    """Linearly dependent columns are dropped instead of raising rank deficient."""
+    rng = np.random.default_rng(42)
+    n = 120
+    x1 = rng.normal(size=n)
+    x2 = rng.normal(size=n)
+    y = 10.0 + 2.0 * x1 - 1.5 * x2 + rng.normal(scale=0.5, size=n)
+    X = np.column_stack([x1, x2, x1 + 2.0 * x2]).astype(dtype)
+    x1_f = rng.normal(size=5)
+    x2_f = rng.normal(size=5)
+    X_f = np.column_stack([x1_f, x2_f, x1_f + 2.0 * x2_f]).astype(dtype)
+
+    ref = _model_auto_arima(d=0, D=0, seasonal=False, max_p=1, max_q=1).fit(
+        y, X=np.column_stack([x1, x2]).astype(dtype)
+    )
+    with pytest.warns(UserWarning, match="Dropping unidentifiable/collinear"):
+        mod = _model_auto_arima(d=0, D=0, seasonal=False, max_p=1, max_q=1).fit(y, X=X)
+
+    assert len(mod.model_["xreg_cols"]) == 2
+    np.testing.assert_allclose(
+        mod.predict(5, X=X_f)["mean"], ref.predict(5, X=X_f[:, :2])["mean"], rtol=1e-3
+    )
+
+
+def test_auto_arima_preserves_valid_constant_when_allowmean_false():
+    """A single constant with d=0, D=0, allowmean=False is identifiable and kept."""
+    rng = np.random.default_rng(11)
+    y = 42.0 + rng.normal(size=80)
+    X = np.ones((80, 1))
+    mod = _model_auto_arima(
+        d=0, D=0, seasonal=False, allowmean=False,
+        max_p=1, max_q=1, start_p=0, start_q=0,
+    ).fit(y, X=X)
+    assert "xreg_cols" not in mod.model_
+    assert "ex_1" in mod.model_["coef"]
+    np.testing.assert_allclose(mod.model_["coef"]["ex_1"], y.mean(), atol=0.5)
+
+
+def test_auto_arima_two_constants_allowmean_false_keeps_one():
+    rng = np.random.default_rng(11)
+    y = 42.0 + rng.normal(size=80)
+    X = np.column_stack([np.full(80, 2.0), np.full(80, 5.0)])
+    with pytest.warns(UserWarning, match="Dropping unidentifiable/collinear"):
+        mod = _model_auto_arima(
+            d=0, D=0, seasonal=False, allowmean=False,
+            max_p=1, max_q=1, start_p=0, start_q=0,
+        ).fit(y, X=X)
+    assert len(mod.model_["xreg_cols"]) == 1
+    np.testing.assert_allclose(mod.predict(3, X=X[:3])["mean"], y.mean(), atol=0.5)
+
+
+def test_auto_arima_constant_dropped_when_allowmean_true():
+    rng = np.random.default_rng(11)
+    y = 42.0 + rng.normal(size=80)
+    X = np.full((80, 1), 7.0)
+    with pytest.warns(UserWarning, match=r"index \[0\]"):
+        mod = _model_auto_arima(
+            d=0, D=0, seasonal=False, allowmean=True,
+            max_p=1, max_q=1, start_p=0, start_q=0,
+        ).fit(y, X=X)
+    assert mod.model_["xreg"] is None
+    assert "intercept" in mod.model_["coef"]
+
+
+def test_auto_arima_trend_vs_drift_identifiability():
+    """Linear trend is redundant with d=1 + allowdrift=True, kept when allowdrift=False."""
+    rng = np.random.default_rng(19)
+    n = 80
+    t = np.arange(1, n + 1, dtype=np.float64)
+    y = np.cumsum(0.5 + rng.normal(size=n))
+    X = t[:, None]
+    X_f = np.arange(n + 1, n + 4, dtype=np.float64)[:, None]
+
+    with pytest.warns(UserWarning, match=r"index \[0\]"):
+        with_drift = _model_auto_arima(
+            d=1, D=0, seasonal=False, allowdrift=True,
+            max_p=0, max_q=0, start_p=0, start_q=0,
+        ).fit(y, X=X)
+    assert with_drift.model_["xreg_cols"].tolist() == []
+    assert "drift" in with_drift.model_["coef"]
+
+    no_drift = _model_auto_arima(
+        d=1, D=0, seasonal=False, allowdrift=False,
+        max_p=0, max_q=0, start_p=0, start_q=0,
+    ).fit(y, X=X)
+    assert "xreg_cols" not in no_drift.model_
+    assert "ex_1" in no_drift.model_["coef"]
+    np.testing.assert_allclose(
+        with_drift.predict(3, X=X_f)["mean"],
+        no_drift.predict(3, X=X_f)["mean"],
+        rtol=1e-4,
+    )
+
+
+def test_select_xreg_columns_periodic_nan_and_scale_invariance():
+    """Covers periodic dummies (D=1), NaN/all-NaN columns, and extreme scales."""
+    rng = np.random.default_rng(23)
+    n = 70
+    m = 7
+    dow = (np.arange(n) % m == 0).astype(np.float64)
+    varying = rng.normal(size=n)
+    all_nan = np.full(n, np.nan)
+    with_nan = varying.copy()
+    with_nan[3] = np.nan
+
+    # Periodic dummy annihilated by seasonal differencing D=1, m=7; all-NaN dropped.
+    X = np.column_stack([dow, all_nan, with_nan])
+    kept = arima_module._select_xreg_columns(X, d=0, D=1, m=m)
+    assert kept.tolist() == [2]
+
+    # Scale invariance across 1e-8 and 1e8.
+    X_tiny = np.column_stack([varying * 1e-8, varying * 2e-8, rng.normal(size=n) * 1e-8])
+    X_huge = np.column_stack([varying * 1e8, varying * 2e8, rng.normal(size=n) * 1e8])
+    assert len(arima_module._select_xreg_columns(X_tiny)) == 2
+    assert len(arima_module._select_xreg_columns(X_huge)) == 2
+
+
+def test_auto_arima_with_drift_and_dropped_xreg_forward_simulate():
+    """Filtering must happen before prepending drift in forecast, forward, simulate."""
+    rng = np.random.default_rng(31)
+    n = 90
+    x = rng.normal(size=n)
+    y = np.cumsum(0.4 + rng.normal(scale=0.5, size=n)) + 2.0 * x
+    X_clean = x[:, None]
+    X_dirty = np.column_stack([np.full(n, 99.0), x])
+    x_f = rng.normal(size=4)
+    X_f_clean = x_f[:, None]
+    X_f_dirty = np.column_stack([np.full(4, 99.0), x_f])
+
+    clean = _model_auto_arima(
+        d=1, D=0, seasonal=False, allowdrift=True,
+        max_p=1, max_q=1, start_p=0, start_q=0,
+    ).fit(y, X=X_clean)
+    with pytest.warns(UserWarning, match=r"index \[0\]"):
+        dirty = _model_auto_arima(
+            d=1, D=0, seasonal=False, allowdrift=True,
+            max_p=1, max_q=1, start_p=0, start_q=0,
+        ).fit(y, X=X_dirty)
+
+    assert "drift" in dirty.model_["coef"]
+    assert dirty.model_["xreg_cols"].tolist() == [1]
+    np.testing.assert_allclose(
+        dirty.predict(4, X=X_f_dirty)["mean"],
+        clean.predict(4, X=X_f_clean)["mean"],
+        rtol=1e-6,
+    )
+    np.testing.assert_allclose(
+        dirty.forward(y[-20:], h=4, X=X_dirty[-20:], X_future=X_f_dirty)["mean"],
+        clean.forward(y[-20:], h=4, X=X_clean[-20:], X_future=X_f_clean)["mean"],
+        rtol=1e-6,
+    )
+    np.testing.assert_allclose(
+        dirty.simulate(h=4, n_paths=150, X_future=X_f_dirty, seed=11),
+        clean.simulate(h=4, n_paths=150, X_future=X_f_clean, seed=11),
+        rtol=1e-6,
+    )
+
+
+def test_statsforecast_panel_with_static_features_autoarima():
+    """End-to-end StatsForecast forecast & CV with static features and AutoARIMA."""
+    from statsforecast import StatsForecast
+    from statsforecast.utils import generate_series
+
+    series = generate_series(2, n_static_features=2)
+    series["unique_id"] = series["unique_id"].astype(str)
+    uids = series["unique_id"].unique()
+    last_dates = series.groupby("unique_id")["ds"].max()
+    horizon = 5
+    X_rows = []
+    for uid in uids:
+        statics = series.loc[series["unique_id"] == uid, ["static_0", "static_1"]].iloc[0]
+        ds = pd.date_range(last_dates[uid] + pd.offsets.Day(), periods=horizon, freq="D")
+        X_rows.append(
+            pd.DataFrame(
+                {
+                    "unique_id": uid,
+                    "ds": ds,
+                    "static_0": statics["static_0"],
+                    "static_1": statics["static_1"],
+                }
+            )
+        )
+    X_df = pd.concat(X_rows, ignore_index=True)
+
+    sf = StatsForecast(models=[_model_auto_arima(season_length=7)], freq="D")
+    with pytest.warns(UserWarning, match="Dropping unidentifiable/collinear"):
+        fc = sf.forecast(df=series, h=horizon, X_df=X_df)
+    assert fc.shape == (2 * horizon, 3)
+    assert np.isfinite(fc["AutoARIMA"]).all()
+
+    with pytest.warns(UserWarning, match="Dropping unidentifiable/collinear"):
+        cv = sf.cross_validation(df=series, h=horizon, n_windows=2)
+    assert cv.shape == (2 * 2 * horizon, 5)
+    assert np.isfinite(cv["AutoARIMA"]).all()
