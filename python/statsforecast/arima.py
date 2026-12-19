@@ -22,6 +22,7 @@ import numpy as np
 import pandas as pd
 import statsmodels.api as sm
 from coreforecast.scalers import boxcox, boxcox_lambda, inv_boxcox
+from scipy.linalg import qr
 from scipy.optimize import minimize
 from scipy.signal import convolve
 from scipy.stats import norm
@@ -1368,7 +1369,116 @@ def search_arima(
     return best_fit
 
 
+def _select_xreg_columns(
+    xreg: np.ndarray,
+    d: int = 0,
+    D: int = 0,
+    m: int = 1,
+    has_intercept: bool = False,
+    has_drift: bool = False,
+) -> np.ndarray:
+    """Return sorted 0-based indices of identifiable, linearly independent xreg columns.
+
+    Evaluates rank on the differenced design matching `(d, D, m)`, so columns
+    annihilated by differencing (such as constants when `d >= 1` or period-`m`
+    dummies when `D >= 1`) are dropped. When `has_intercept` (`d + D == 0` with
+    `allowmean=True`) or `has_drift` (`d + D == 1` with `allowdrift=True`), that
+    implicit constant basis column is projected out first so redundant user
+    columns are dropped instead of competing with the model's intercept/drift.
+
+    Args:
+        xreg (np.ndarray): Exogenous regressor matrix of shape `(n, k)`.
+        d (int, default=0): Non-seasonal differencing order.
+        D (int, default=0): Seasonal differencing order.
+        m (int, default=1): Seasonal period.
+        has_intercept (bool, default=False): Whether candidates include an intercept.
+        has_drift (bool, default=False): Whether candidates include a drift term.
+
+    Returns:
+        np.ndarray: Sorted 1D integer array of kept column indices in `xreg`.
+    """
+    xreg_f64 = np.asarray(xreg, dtype=np.float64)
+    dxreg = xreg_f64
+    if D > 0:
+        dxreg = diff(dxreg, m, D)
+    if d > 0:
+        dxreg = diff(dxreg, 1, d)
+    if dxreg.shape[0] == 0:
+        return np.arange(xreg.shape[1], dtype=np.intp)
+
+    eps64 = np.finfo(np.float64).eps
+    dtype_eps = (
+        np.finfo(xreg.dtype).eps if np.issubdtype(xreg.dtype, np.floating) else eps64
+    )
+    rank_tol = max(math.sqrt(eps64), 10.0 * float(dtype_eps))
+
+    candidate_idx = []
+    for j in range(xreg.shape[1]):
+        orig_valid = xreg_f64[:, j]
+        orig_valid = orig_valid[~np.isnan(orig_valid)]
+        if orig_valid.size == 0:
+            continue
+        orig_scale = float(np.max(np.abs(orig_valid)))
+        if orig_scale == 0.0:
+            continue
+        col = dxreg[:, j]
+        valid = col[~np.isnan(col)]
+        if valid.size == 0:
+            continue
+        zero_tol = eps64 * max(dxreg.shape[0], 1) * orig_scale
+        if float(np.max(np.abs(valid))) <= zero_tol:
+            continue
+        candidate_idx.append(j)
+    if not candidate_idx:
+        return np.array([], dtype=np.intp)
+
+    sub = dxreg[:, candidate_idx]
+    valid_rows = ~np.isnan(sub).any(axis=1)
+    M = sub[valid_rows]
+    if M.shape[0] == 0:
+        return np.array(candidate_idx, dtype=np.intp)
+
+    raw_norms = np.linalg.norm(M, axis=0)
+    if has_intercept or has_drift:
+        # Both an undifferenced intercept and a once-differenced drift are
+        # constant columns; projecting them out removes any user column spanned
+        # by them while preserving valid constants when neither is allowed.
+        M = M - M.mean(axis=0, keepdims=True)
+    res_norms = np.linalg.norm(M, axis=0)
+    col_tol = max(max(M.shape) * eps64, float(dtype_eps))
+    non_implicit = np.flatnonzero(res_norms > col_tol * raw_norms)
+    if non_implicit.size == 0:
+        return np.array([], dtype=np.intp)
+
+    A = M[:, non_implicit] / res_norms[non_implicit]
+    r_mat, piv = qr(A, mode="r", pivoting=True)
+    diag = np.abs(np.diag(r_mat))
+    if diag.size == 0 or diag[0] == 0.0:
+        return np.array([], dtype=np.intp)
+    rank = int(np.sum(diag > rank_tol * diag[0]))
+    kept = [candidate_idx[int(non_implicit[int(p)])] for p in piv[:rank]]
+    return np.sort(np.asarray(kept, dtype=np.intp))
+
+
+def _filter_newxreg(
+    model: Dict[str, Any], newxreg: Optional[np.ndarray]
+) -> Optional[np.ndarray]:
+    """Apply `auto_arima_f`'s kept-column mapping to future/forward regressors."""
+    xreg_cols = model.get("xreg_cols")
+    if newxreg is None or xreg_cols is None:
+        return newxreg
+    n_orig = model.get("xreg_n_orig")
+    if n_orig is not None and newxreg.shape[1] != n_orig:
+        raise ValueError(
+            f"Expected {n_orig} exogenous regressor column(s), got {newxreg.shape[1]}"
+        )
+    if len(xreg_cols) == 0:
+        return None
+    return newxreg[:, xreg_cols]
+
+
 def arima2(x, model, xreg, method):
+    xreg = _filter_newxreg(model, xreg)
     m = model["arma"][4]  # 5
     use_drift = "drift" in model["coef"].keys()
     use_intercept = "intercept" in model["coef"].keys()
@@ -1448,6 +1558,9 @@ def arima2(x, model, xreg, method):
     refit["sigma2"] = sigma2
     if use_drift:
         refit["coef"] = change_drift_name(refit["coef"])
+    if "xreg_cols" in model:
+        refit["xreg_cols"] = model["xreg_cols"]
+        refit["xreg_n_orig"] = model["xreg_n_orig"]
     return refit
 
 
@@ -1742,6 +1855,7 @@ def forecast_arima(
         biasadj = model.get("biasadj", False)
 
     use_drift = "drift" in model["coef"].keys()
+    xreg = _filter_newxreg(model, xreg)
     x = model["x"]
     usexreg = use_drift or (model["xreg"] is not None)
     if (xreg is not None) and usexreg:
@@ -1880,6 +1994,7 @@ def simulate_arima(
 
     # Regression component (similar to forecast_arima and predict_arima)
     use_drift = "drift" in model["coef"].keys()
+    xreg = _filter_newxreg(model, xreg)
     if use_drift:
         n = len(model["x"])
         drift = np.arange(1, h + 1, dtype=np.float64).reshape(-1, 1)
@@ -2249,18 +2364,13 @@ def auto_arima_f(
         x = _boxcox(x, blambda)
     if xreg is not None:
         xx = x.copy()
-        xregg = xreg.copy()
-        constant_columns = np.array([is_constant(col) for col in xregg.T])
-        if constant_columns.all():
+        order_cols = _select_xreg_columns(
+            xreg, d=0, D=0, m=m, has_intercept=True
+        )
+        if order_cols.size == 0:
             xregg = None
         else:
-            if constant_columns.any():
-                xregg = xregg[:, ~constant_columns]
-            X = np.hstack([np.ones([xregg.shape[0], 1]), xregg])
-            X = X[~np.isnan(X).any(1)]
-            _, sv, _ = np.linalg.svd(X)
-            if sv.min() / sv.sum() < np.finfo(np.float64).eps:
-                raise ValueError("xreg is rank deficient")
+            xregg = xreg[:, order_cols]
             j = (~np.isnan(x)) & (~np.isnan(np.nansum(xregg, 1)))
             xx[j] = sm.OLS(x, sm.add_constant(xregg)).fit().resid
     else:
@@ -2278,7 +2388,7 @@ def auto_arima_f(
         )
         if D > 0 and xregg is not None:
             diffxreg = diff(xregg, m, D)
-            if any(is_constant(col) for col in xregg.T):
+            if any(is_constant(col) for col in diffxreg.T):
                 D -= 1
         if D > 0:
             dx = diff(xx, m, D)
@@ -2315,7 +2425,30 @@ def auto_arima_f(
         dx = diff(dx, 1, d)
     if len(dx) == 0:
         raise ValueError("not enough data to proceed")
-    elif is_constant(dx):
+    xreg_cols = None
+    xreg_n_orig = None
+    if xreg is not None:
+        xreg_n_orig = xreg.shape[1]
+        keep_cols = _select_xreg_columns(
+            xreg,
+            d=d,
+            D=D,
+            m=m,
+            has_intercept=(allowmean and (d + D) == 0),
+            has_drift=(allowdrift and (d + D) == 1),
+        )
+        if keep_cols.size < xreg_n_orig:
+            keep_set = set(keep_cols.tolist())
+            dropped = [j for j in range(xreg_n_orig) if j not in keep_set]
+            warnings.warn(
+                "Dropping unidentifiable/collinear exogenous regressor "
+                f"column(s) at index {dropped}.",
+                UserWarning,
+                stacklevel=2,
+            )
+            xreg_cols = keep_cols
+            xreg = xreg[:, keep_cols] if keep_cols.size > 0 else None
+    if is_constant(dx):
         if xreg is None:
             if D > 0 and d == 0:
                 fit = Arima(
@@ -2385,6 +2518,9 @@ def auto_arima_f(
         fit["x"] = origx
         fit["lambda"] = blambda
         fit["biasadj"] = biasadj
+        if xreg_cols is not None:
+            fit["xreg_cols"] = xreg_cols
+            fit["xreg_n_orig"] = xreg_n_orig
         return fit
     if m > 1:
         if max_p > 0:
@@ -2446,6 +2582,9 @@ def auto_arima_f(
         bestfit["lambda"] = blambda
         bestfit["biasadj"] = biasadj
         bestfit["x"] = origx
+        if xreg_cols is not None:
+            bestfit["xreg_cols"] = xreg_cols
+            bestfit["xreg_n_orig"] = xreg_n_orig
         if trace:
             print(f"Best model: {arima_string(bestfit, padding=True)}\n\n")
         return bestfit
@@ -2741,6 +2880,9 @@ def auto_arima_f(
     bestfit["ic"] = None
     bestfit["lambda"] = blambda
     bestfit["biasadj"] = biasadj
+    if xreg_cols is not None:
+        bestfit["xreg_cols"] = xreg_cols
+        bestfit["xreg_n_orig"] = xreg_n_orig
 
     return bestfit
 
