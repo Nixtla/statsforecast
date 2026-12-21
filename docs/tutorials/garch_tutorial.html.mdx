@@ -1,414 +1,362 @@
 ---
 title: GARCH and ARCH Volatility Forecasting in Python
-description: Forecast stock market volatility with GARCH and ARCH models in StatsForecast. Load returns, fit models, evaluate forecasts, and visualize results.
+description: Learn what ARCH and GARCH models are, why they need zero-mean input, and how to forecast the volatility of stock returns with StatsForecast.
 ---
 
-> In this example, we’ll compare ARCH and GARCH volatility forecasts for
-> several publicly traded companies using weekly stock returns.
+> In this tutorial, we explain the ARCH and GARCH models and use them in
+> StatsForecast to forecast the volatility of weekly stock returns.
 
 > **Prerequisites**
 >
 > This tutorial assumes basic familiarity with StatsForecast. For a
-> minimal example visit the [Quick
-> Start](../getting-started/getting_started_short.html)
-
-## Introduction
-
-The Generalized Autoregressive Conditional Heteroskedasticity (GARCH)
-model is used for time series that exhibit non-constant volatility over
-time. Here volatility refers to the conditional standard deviation. The
-GARCH(p,q) model is given by
-
-where $v_t$ is independent and identically distributed with zero mean
-and unit variance, and $\sigma_t$ evolves according to
-
-The coefficients in the equation above must satisfy the following
-conditions:
-
-1.  $w>0$, $\alpha_i \geq 0$ for all $i$, and $\beta_j \geq 0$ for all
-    $j$
-2.  $\sum_{k=1}^{max(p,q)} \alpha_k + \beta_k < 1$. Here it is assumed
-    that $\alpha_i=0$ for $i>p$ and $\beta_j=0$ for $j>q$.
-
-A particular case of the GARCH model is the ARCH model, in which $q=0$.
-Both models are commonly used in finance to model the volatility of
-stock prices, exchange rates, interest rates, and other financial
-instruments. They’re also used in risk management to estimate the
-probability of large variations in the price of financial assets.
-
-By the end of this tutorial, you’ll have a good understanding of how to
-implement a GARCH or an ARCH model in [StatsForecast](../../index.html)
-and how they can be used to analyze and predict financial time series
-data.
+> minimal example, visit the [Quick
+> Start](../getting-started/getting_started_short.html).
 
 **Outline:**
 
-1.  Install libraries
-2.  Load and explore the data
-3.  Train models
-4.  Perform time series cross-validation
-5.  Evaluate results
-6.  Forecast volatility
+1.  Introduction
+2.  Model assumptions
+3.  Apply ARCH and GARCH in StatsForecast
+4.  Next steps
+5.  References
 
 > **Tip**
 >
 > You can use Colab to run this Notebook interactively
 > <a href="https://colab.research.google.com/github/Nixtla/statsforecast/blob/main/nbs/docs/tutorials/GARCH_tutorial.ipynb" target="_parent"><img src="https://colab.research.google.com/assets/colab-badge.svg" alt="Open In Colab"/></a>
 
-## Install libraries
+## 1. Introduction
+
+The ARCH and GARCH models are used to capture volatility in a time
+series, which refers to the magnitude of fluctuations around its
+conditional expected value. Formally, volatility is the conditional
+standard deviation $\sigma_t$ given past observations, or equivalently,
+the square root of the conditional variance $\sigma_t^2$.
+
+These models are commonly used to model financial returns, where the
+conditional variance often changes over time, a phenomenon known as
+conditional heteroscedasticity.
+
+Let’s consider the weekly closing prices $P_t$ of a stock and plot its
+simple returns, given by $r_t = \frac{P_t - P_{t-1}}{P_{t-1}}$.
 
 We assume that you have StatsForecast already installed. If not, check
 this guide for instructions on [how to install
-StatsForecast](../getting-started/installation.html)
-
-Install the necessary packages using `pip install statsforecast`
+StatsForecast](../getting-started/installation.html). This tutorial also
+uses `plotly` for the data and `matplotlib` for plots.
 
 ```python
 # Uncomment to install the tutorial dependencies in this kernel:
 # %pip install statsforecast plotly matplotlib
 ```
 
-## Load and explore the data
-
-We use the historical weekly closing prices bundled with [Plotly
-Express](https://plotly.com/python-api-reference/generated/plotly.express.data.html#plotly.express.data.stocks).
-The prices are normalized to their starting value; this does not change
-the log returns. After installing Plotly (`pip install plotly`), the
-example runs without downloading market data.
 
 ```python
 import numpy as np
 import pandas as pd
 import plotly.express as px
-```
 
-Import StatsForecast and the two volatility models.
-
-```python
 from statsforecast import StatsForecast
-from statsforecast.models import ARCH, GARCH
+from statsforecast.models import ARCH, GARCH, HistoricAverage
 ```
 
-``` text
-/tmp/statsforecast-garch-check/lib/python3.12/site-packages/tqdm/auto.py:21: TqdmWarning: IProgress not found. Please update jupyter and ipywidgets. See https://ipywidgets.readthedocs.io/en/stable/user_install.html
-  from .autonotebook import tqdm as notebook_tqdm
-```
+We use the weekly closing prices of Apple (AAPL) bundled with [Plotly
+Express](https://plotly.com/python-api-reference/generated/plotly.express.data.html#plotly.express.data.stocks).
+The prices have been normalized to their starting value.
+
+StatsForecast expects a dataframe in long format with three columns:
+
+-   `unique_id`: an identifier for each series.
+
+-   `ds`: the timestamp.
+
+-   `y`: the value to model.
 
 ```python
-df = px.data.stocks()
-df.head()
-```
-
-|     | date       | GOOG     | AAPL     | AMZN     | FB       | NFLX     | MSFT     |
-|-----|------------|----------|----------|----------|----------|----------|----------|
-| 0   | 2018-01-01 | 1.000000 | 1.000000 | 1.000000 | 1.000000 | 1.000000 | 1.000000 |
-| 1   | 2018-01-08 | 1.018172 | 1.011943 | 1.061881 | 0.959968 | 1.053526 | 1.015988 |
-| 2   | 2018-01-15 | 1.032008 | 1.019771 | 1.053240 | 0.970243 | 1.049860 | 1.020524 |
-| 3   | 2018-01-22 | 1.066783 | 0.980057 | 1.140676 | 1.016858 | 1.307681 | 1.066561 |
-| 4   | 2018-01-29 | 1.008773 | 0.917143 | 1.163374 | 1.018357 | 1.273537 | 1.040708 |
-
-The dataset has a date column and one column per stock. We’ll use three
-stocks and convert the dates to pandas timestamps.
-
-```python
-df = df[['date', 'AAPL', 'AMZN', 'MSFT']].copy()
-df['date'] = pd.to_datetime(df['date'])
-df.head()
-```
-
-|     | date       | AAPL     | AMZN     | MSFT     |
-|-----|------------|----------|----------|----------|
-| 0   | 2018-01-01 | 1.000000 | 1.000000 | 1.000000 |
-| 1   | 2018-01-08 | 1.011943 | 1.061881 | 1.015988 |
-| 2   | 2018-01-15 | 1.019771 | 1.053240 | 1.020524 |
-| 3   | 2018-01-22 | 0.980057 | 1.140676 | 1.066561 |
-| 4   | 2018-01-29 | 0.917143 | 1.163374 | 1.040708 |
-
-The input to StatsForecast is a dataframe in [long
-format](https://www.theanalysisfactor.com/wide-and-long-data/) with
-three columns: `unique_id`, `ds` and `y`:
-
--   `unique_id`: (string, int or category) A unique identifier for the
-    series.
--   `ds`: (datestamp or int) A datestamp in format YYYY-MM-DD or
-    YYYY-MM-DD HH:MM:SS or an integer indexing time.
--   `y`: (numeric) The measurement we wish to forecast.
-
-Hence, we need to reshape the data. We’ll do this by creating a new
-dataframe called `price`.
-
-```python
-prices = df.rename(columns={'date': 'ds'}).melt(
-    id_vars='ds', var_name='unique_id', value_name='y'
-)
-prices = prices.sort_values(['unique_id', 'ds'], ignore_index=True)
+prices = (
+    px.data.stocks()[['date', 'AAPL']]
+    .rename(columns={'date': 'ds', 'AAPL': 'y'})
+    .assign(unique_id='AAPL', ds=lambda df: pd.to_datetime(df['ds']))
+)[['unique_id', 'ds', 'y']]
 prices.head()
 ```
 
-|     | ds         | unique_id | y        |
-|-----|------------|-----------|----------|
-| 0   | 2018-01-01 | AAPL      | 1.000000 |
-| 1   | 2018-01-08 | AAPL      | 1.011943 |
-| 2   | 2018-01-15 | AAPL      | 1.019771 |
-| 3   | 2018-01-22 | AAPL      | 0.980057 |
-| 4   | 2018-01-29 | AAPL      | 0.917143 |
-
-We can plot this series using the `plot` method of the StatsForecast
-class.
-
-```python
-from statsforecast import StatsForecast
-```
-
+|     | unique_id | ds         | y        |
+|-----|-----------|------------|----------|
+| 0   | AAPL      | 2018-01-01 | 1.000000 |
+| 1   | AAPL      | 2018-01-08 | 1.011943 |
+| 2   | AAPL      | 2018-01-15 | 1.019771 |
+| 3   | AAPL      | 2018-01-22 | 0.980057 |
+| 4   | AAPL      | 2018-01-29 | 0.917143 |
 
 ```python
 StatsForecast.plot(prices)
 ```
 
-![](./GARCH_tutorial_files/figure-markdown_strict/cell-9-output-1.png)
+![](./GARCH_tutorial_files/figure-markdown_strict/cell-5-output-1.png)
 
-Calculate each stock’s weekly log return in percent:
-$r_t = 100 \log(P_t/P_{t-1})$. The first price has no preceding
-observation, so we drop its missing return. We keep the original returns
-here and center them using only the training history when fitting each
-model.
+Compute the weekly returns using the formula above. The first week has
+no previous price, so we drop it.
 
 ```python
-returns = prices.assign(y=100 * np.log(prices['y']).groupby(prices['unique_id']).diff())
-returns = returns.dropna(subset=['y']).reset_index(drop=True)
+returns = prices.assign(y=prices['y'].pct_change()).dropna(ignore_index=True)
 returns.head()
 ```
 
-|     | ds         | unique_id | y         |
-|-----|------------|-----------|-----------|
-| 0   | 2018-01-08 | AAPL      | 1.187208  |
-| 1   | 2018-01-15 | AAPL      | 0.770647  |
-| 2   | 2018-01-22 | AAPL      | -3.972298 |
-| 3   | 2018-01-29 | AAPL      | -6.634760 |
-| 4   | 2018-02-05 | AAPL      | -2.581315 |
-
-StatsForecast’s ARCH and GARCH models assume that the input already has
-zero conditional mean. They don’t estimate or remove a mean. Here, we
-subtract each series’ training mean; if you expect predictable changes
-in the mean, fit a separate mean model and supply its residuals.
+|     | unique_id | ds         | y         |
+|-----|-----------|------------|-----------|
+| 0   | AAPL      | 2018-01-08 | 0.011943  |
+| 1   | AAPL      | 2018-01-15 | 0.007736  |
+| 2   | AAPL      | 2018-01-22 | -0.038944 |
+| 3   | AAPL      | 2018-01-29 | -0.064194 |
+| 4   | AAPL      | 2018-02-05 | -0.025483 |
 
 ```python
 StatsForecast.plot(returns)
 ```
 
-![](./GARCH_tutorial_files/figure-markdown_strict/cell-11-output-1.png)
+![](./GARCH_tutorial_files/figure-markdown_strict/cell-7-output-1.png)
 
-Notice that periods of large moves can cluster, regardless of their
-sign. ARCH and GARCH model this changing conditional variance; they do
-not predict the sign of the next return.
+From this plot, we can see that returns are centered around zero, while
+the magnitude of the swings varies over time. We can also see that these
+swings are clustered, a phenomenon known as **volatility clustering**:
+large swings, either up or down, tend to be followed by large swings,
+and small swings tend to be followed by small swings.
 
-## Train models
+### Mean, errors, and shocks
 
-We’ll compare [ARCH](../../src/core/models.html#arch)(1),
-[GARCH](../../src/core/models.html#garch)(1,1), and a constant variance
-estimated from the training returns. The ARCH order $p$ counts the lags
-of squared returns; the GARCH order also includes $q$ lags of
-conditional variance.
+To model volatility, we split the return $r_t$ into its conditional
+expected value $\mu_t$ and an unpredictable error $\varepsilon_t$:
 
-```python
-models = [ARCH(1), GARCH(1, 1)]
-```
+$$
+r_t = \mu_t + \varepsilon_t, \qquad \varepsilon_t = \sigma_t z_t
+$$
 
-For the panel forecast we’ll use `StatsForecast` with our two models and
-weekly frequency (`W-MON`, as the dataset labels weeks by Monday). The
-panel API shows centered-return means and interval bounds. The
-individual models also expose `sigma2`, the expected future conditional
-variance in squared input units; its square root is forecast volatility.
+Here $z_t$ is a standardized shock, assumed to be independent and
+identically distributed with mean zero and unit variance. In
+StatsForecast, it follows a standard normal distribution.
 
-```python
-sf = StatsForecast(models=models, freq='W-MON')
-```
+The ARCH and GARCH models describe how $\sigma_t^2$ changes over time.
 
-## Perform time series cross-validation
+### ARCH Model
 
-Point-forecast errors cannot rank these models: their return forecasts
-are all zero. Instead, use expanding windows to compare one-week-ahead
-variance forecasts on each stock’s final 26 observations. At each
-cutoff, estimate the center and fit models on the preceding returns
-only. Call each model’s `forecast` directly to get `sigma2`; estimate
-the constant-variance baseline using the same centered history.
+The ARCH (Autoregressive Conditional Heteroscedasticity) model, first
+proposed by Engle (1982), models the conditional variance as a constant
+baseline $\omega$ plus a weighted sum of the past $p$ squared errors.
 
-```python
-rows = []
-for stock, series in returns.groupby('unique_id'):
-    y = series['y'].to_numpy()
-    for i in range(len(y) - 26, len(y)):
-        history = y[:i]
-        center = history.mean()
-        centered = history - center
-        row = {
-            'unique_id': stock,
-            'ds': series['ds'].iloc[i],
-            'squared_return': (y[i] - center)**2,
-            'Constant variance': np.mean(centered**2),
-        }
-        for model in models:
-            row[model.alias] = model.forecast(centered, h=1)['sigma2'][0]
-        rows.append(row)
-cv_df = pd.DataFrame(rows)
-```
+$$
+\sigma_t^2 = \omega + \sum_{i=1}^{p} \alpha_i \varepsilon_{t-i}^2
+$$
 
-Each row has the stock, the date of the forecast observation, its
-squared centered return, and the one-step variance predictions in
-squared percentage-point units. A single squared return is a noisy proxy
-for variance, so compare scores over many dates.
+The coefficients $\alpha_i$ are known as the ARCH coefficients.
 
-```python
-cv_df.head()
-```
+### GARCH Model
 
-|     | unique_id | ds         | squared_return | Constant variance | ARCH(1)   | GARCH(1,1) |
-|-----|-----------|------------|----------------|-------------------|-----------|------------|
-| 0   | AAPL      | 2019-07-08 | 0.428281       | 16.893717         | 17.100406 | 17.158448  |
-| 1   | AAPL      | 2019-07-15 | 0.291163       | 16.685225         | 16.886226 | 16.942059  |
-| 2   | AAPL      | 2019-07-22 | 5.416386       | 16.480254         | 16.676121 | 16.729401  |
-| 3   | AAPL      | 2019-07-29 | 4.074978       | 16.342837         | 16.535297 | 16.585916  |
-| 4   | AAPL      | 2019-08-05 | 2.833832       | 16.192623         | 16.380286 | 16.429315  |
+The GARCH (Generalized ARCH) model, introduced by Bollerslev (1986), is
+a generalization of ARCH. It also models the conditional variance as a
+constant baseline plus a weighted sum of the past $p$ squared errors,
+plus a weighted sum of the last $q$ conditional variances.
 
-```python
-columns = ['squared_return', *[model.alias for model in models], 'Constant variance']
-ax = cv_df.loc[cv_df['unique_id'] == 'AAPL'].set_index('ds')[columns].plot()
-ax.set(ylabel='Variance (squared percentage points)', title='AAPL: one-step variance forecasts');
-```
+$$
+\sigma_t^2 = \omega + \sum_{i=1}^{p} \alpha_i \varepsilon_{t-i}^2 + \sum_{j=1}^{q} \beta_j \sigma_{t-j}^2
+$$
 
-![](./GARCH_tutorial_files/figure-markdown_strict/cell-16-output-1.png)
+The coefficients $\beta_j$ are known as the GARCH coefficients.
 
-A tutorial on cross-validation can be found
-[here](./crossvalidation.html)
+Hence, an ARCH($p$) model is the special case of a GARCH($p, q$) model
+with $q = 0$.
 
-## Evaluate results
+## 2. Model assumptions
 
-Score the variance forecasts with QLIKE: $\log(v) + r^2/v$, where $v$ is
-forecast variance and $r$ is the observed centered return. This is the
-Gaussian negative log-likelihood apart from additive and multiplicative
-constants. Lower is better on the same observations.
+The ARCH and GARCH models in StatsForecast describe **only** the error
+$\varepsilon_t$, so they assume that the input series already has mean
+zero. As a consequence, their point forecasts are always $0$ and their
+prediction intervals are always centered at $0$. If the input has a
+nonzero mean, the model will be misspecified.
+
+To correctly use ARCH and GARCH in StatsForecast, follow these steps:
+
+1.  Estimate the mean of the returns, $\hat\mu$. Here we assume it is
+    constant.
+
+2.  Compute the residuals $\hat\varepsilon_t = r_t - \hat\mu$, which
+    should have mean approximately zero, and fit ARCH or GARCH to them.
+
+3.  Add the mean $\hat\mu$ back to the ARCH or GARCH point forecasts and
+    prediction intervals to get the forecasts for the returns. Under
+    normal shocks, these intervals are exact one step ahead, given the
+    estimated parameters, and an approximation at longer horizons.
+
+## 3. Apply ARCH and GARCH in StatsForecast
+
+We first compute the average weekly return of Apple’s stock.
 
 ```python
-def qlike(squared_returns, variance):
-    return np.log(variance) + squared_returns / variance
-```
-
-Compute QLIKE for each observation, then average the scores within each
-stock.
-
-```python
-variance_columns = [model.alias for model in models] + ['Constant variance']
-losses = pd.DataFrame({
-    name: qlike(cv_df['squared_return'], cv_df[name]) for name in variance_columns
-})
-```
-
-
-```python
-scores = losses.groupby(cv_df['unique_id']).mean()
-scores
-```
-
-|           | ARCH(1)  | GARCH(1,1) | Constant variance |
-|-----------|----------|------------|-------------------|
-| unique_id |          |            |                   |
-| AAPL      | 3.029885 | 2.966923   | 3.022417          |
-| AMZN      | 3.110350 | 2.968545   | 3.161209          |
-| MSFT      | 2.357764 | 2.235359   | 2.425369          |
-
-```python
-scores.idxmin(axis=1).rename('Lowest one-step QLIKE')
+print(returns['y'].mean().round(4))
 ```
 
 ``` text
-unique_id
-AAPL    GARCH(1,1)
-AMZN    GARCH(1,1)
-MSFT    GARCH(1,1)
-Name: Lowest one-step QLIKE, dtype: str
+0.0057
 ```
 
-The lowest score identifies the best one-week variance forecast among
-these candidates over these windows, not the best return point forecast.
-A constant variance can win, and a different time period or horizon can
-change the ranking.
+The average weekly return is about $0.6\%$, so we need a mean model
+before fitting ARCH or GARCH.
 
-## Forecast volatility
+We have $104$ weekly returns, which is a small sample for an ARCH or
+GARCH model. The estimates will be noisy, so treat the numbers below as
+an illustration.
 
-Refit both models to the full centered history and forecast four weeks
-ahead. `StatsForecast.forecast` returns a zero point forecast for each
-centered return and optional prediction bounds. Under Gaussian
-innovations, the native interval is exact one step ahead conditional on
-the fitted parameters. At longer horizons it is approximate because
-future volatility itself is uncertain. These are return intervals, not
-intervals for volatility.
+### Step 1: Mean model
+
+We use `HistoricAverage`, which estimates a constant mean $\hat\mu$ as
+the average return. With `fitted=True`, StatsForecast also stores the
+in-sample fitted values, which we use to compute the residuals
+$\hat\varepsilon_t = r_t - \hat\mu$. Note that the weeks start on
+Monday, so the frequency is `W-MON`.
 
 ```python
-centered_returns = returns.assign(
-    y=returns['y'] - returns.groupby('unique_id')['y'].transform('mean')
-)
-levels = [80, 95]
 horizon = 4
-forecasts = sf.forecast(df=centered_returns, h=horizon, level=levels)
-forecasts.head()
+levels = [95]
+
+mean_sf = StatsForecast(models=[HistoricAverage()], freq='W-MON')
+mean_fcst = mean_sf.forecast(df=returns, h=horizon, fitted=True)
+mean_fcst
 ```
 
-|     | unique_id | ds         | ARCH(1) | ARCH(1)-lo-95 | ARCH(1)-lo-80 | ARCH(1)-hi-80 | ARCH(1)-hi-95 | GARCH(1,1) | GARCH(1,1)-lo-95 | GARCH(1,1)-lo-80 | GARCH(1,1)-hi-80 | GARCH(1,1)-hi-95 |
-|-----|-----------|------------|---------|---------------|---------------|---------------|---------------|------------|------------------|------------------|------------------|------------------|
-| 0   | AAPL      | 2020-01-06 | 0.0     | -7.313256     | -4.781881     | 4.781881      | 7.313256      | 0.0        | -6.204315        | -4.056783        | 4.056783         | 6.204315         |
-| 1   | AAPL      | 2020-01-13 | 0.0     | -7.313256     | -4.781881     | 4.781881      | 7.313256      | 0.0        | -6.612987        | -4.324000        | 4.324000         | 6.612987         |
-| 2   | AAPL      | 2020-01-20 | 0.0     | -7.313256     | -4.781881     | 4.781881      | 7.313256      | 0.0        | -6.890532        | -4.505477        | 4.505477         | 6.890532         |
-| 3   | AAPL      | 2020-01-27 | 0.0     | -7.313256     | -4.781881     | 4.781881      | 7.313256      | 0.0        | -7.082443        | -4.630961        | 4.630961         | 7.082443         |
-| 4   | AMZN      | 2020-01-06 | 0.0     | -6.817301     | -4.457594     | 4.457594      | 6.817301      | 0.0        | -5.631886        | -3.682493        | 3.682493         | 5.631886         |
-
-To see volatility directly, take the square root of the `sigma2`
-forecasts. Below, the left panel shows four weeks of AAPL volatility
-forecasts in percentage points; the right panel shows the GARCH model’s
-return prediction intervals for the same dates.
+|     | unique_id | ds         | HistoricAverage |
+|-----|-----------|------------|-----------------|
+| 0   | AAPL      | 2020-01-06 | 0.005681        |
+| 1   | AAPL      | 2020-01-13 | 0.005681        |
+| 2   | AAPL      | 2020-01-20 | 0.005681        |
+| 3   | AAPL      | 2020-01-27 | 0.005681        |
 
 ```python
-import matplotlib.pyplot as plt
-
-stock = 'AAPL'
-history = centered_returns.query('unique_id == @stock')
-aapl_forecasts = forecasts.query('unique_id == @stock').set_index('ds')
-fig, (ax_vol, ax_returns) = plt.subplots(1, 2, figsize=(12, 4), layout='constrained')
-for model in models:
-    variance = model.forecast(history['y'].to_numpy(), h=horizon)['sigma2']
-    ax_vol.plot(aapl_forecasts.index, np.sqrt(variance), marker='o', label=model.alias)
-ax_vol.set(title=f'{stock}: forecast volatility', ylabel='Standard deviation (pp)')
-ax_vol.legend()
-alias = models[1].alias
-ax_returns.plot(history['ds'].tail(20), history['y'].tail(20), label='Centered returns')
-ax_returns.plot(aapl_forecasts.index, aapl_forecasts[alias], label='Point forecast')
-for level in reversed(levels):
-    ax_returns.fill_between(
-        aapl_forecasts.index, aapl_forecasts[f'{alias}-lo-{level}'],
-        aapl_forecasts[f'{alias}-hi-{level}'], alpha=0.25, label=f'{level}% prediction interval',
-    )
-ax_returns.set(title=f'{stock}: {alias} return forecast', ylabel='Centered return (pp)')
-ax_returns.legend()
-for ax in (ax_vol, ax_returns):
-    ax.tick_params(axis='x', labelrotation=30)
-plt.show()
+residuals = (
+    mean_sf.forecast_fitted_values()
+    .assign(y=lambda df: df['y'] - df['HistoricAverage'])
+    .drop(columns='HistoricAverage')
+)
+print(residuals['y'].mean())
 ```
 
-![](./GARCH_tutorial_files/figure-markdown_strict/cell-22-output-1.png)
+``` text
+-3.736327486719277e-18
+```
 
-## References
+The residuals have mean zero, up to rounding error, so they satisfy the
+assumption of ARCH and GARCH.
+
+### Step 2: Variance models
+
+Fit `ARCH(1)` and `GARCH(1, 1)` to the residuals. In StatsForecast, `p`
+is the number of lagged squared errors and `q` is the number of lagged
+conditional variances. We also ask for the $95\%$ prediction interval
+and the in-sample fitted values.
+
+```python
+vol_sf = StatsForecast(models=[ARCH(1), GARCH(1, 1)], freq='W-MON')
+vol_fcst = vol_sf.forecast(df=residuals, h=horizon, level=levels, fitted=True)
+vol_fcst
+```
+
+|     | unique_id | ds         | ARCH(1) | ARCH(1)-lo-95 | ARCH(1)-hi-95 | GARCH(1,1) | GARCH(1,1)-lo-95 | GARCH(1,1)-hi-95 |
+|-----|-----------|------------|---------|---------------|---------------|------------|------------------|------------------|
+| 0   | AAPL      | 2020-01-06 | 0.0     | -0.073351     | 0.073351      | 0.0        | -0.063236        | 0.063236         |
+| 1   | AAPL      | 2020-01-13 | 0.0     | -0.073351     | 0.073351      | 0.0        | -0.067244        | 0.067244         |
+| 2   | AAPL      | 2020-01-20 | 0.0     | -0.073351     | 0.073351      | 0.0        | -0.069888        | 0.069888         |
+| 3   | AAPL      | 2020-01-27 | 0.0     | -0.073351     | 0.073351      | 0.0        | -0.071665        | 0.071665         |
+
+As expected for variance models, the point forecasts are $0$ and the
+intervals are symmetric around $0$. The GARCH intervals widen with the
+horizon, while the ARCH intervals stay constant.
+
+### Estimated parameters
+
+The `forecast` method returns only point forecasts and intervals. To
+inspect the parameters and the variance forecast, fit each model
+directly on the residual array. The parameters are stored in
+`model_['coeff']` in the order
+$\omega, \alpha_1, \ldots, \alpha_p, \beta_1, \ldots, \beta_q$.
+
+```python
+y = residuals['y'].to_numpy()
+fitted_models = [ARCH(1).fit(y), GARCH(1, 1).fit(y)]
+for model in fitted_models:
+    coeff = ', '.join(f'{c:.3g}' for c in model.model_['coeff'].round(10))
+    print(f'{model.alias}: {coeff}')
+```
+
+``` text
+ARCH(1): 0.0014, 0
+GARCH(1,1): 0.000455, 0.186, 0.508
+```
+
+The `predict` method returns the variance forecast as `sigma2`. Its
+square root is the volatility forecast.
+
+```python
+volatility = pd.DataFrame(
+    {model.alias: np.sqrt(model.predict(h=horizon)['sigma2']) for model in fitted_models},
+    index=vol_fcst['ds'],
+)
+ax = volatility.plot(marker='o', ylabel='Volatility', title='AAPL volatility forecast')
+ax.legend();
+```
+
+![](./GARCH_tutorial_files/figure-markdown_strict/cell-13-output-1.png)
+
+### Step 3: Combine the mean and variance forecasts
+
+The ARCH and GARCH forecasts from Step 2 describe the residuals, so they
+are centered at $0$. To get forecasts for the returns, we add back the
+mean $\hat\mu$ that we subtracted in Step 1.
+
+We merge the two sets of forecasts on `unique_id` and `ds`, and add the
+`HistoricAverage` forecast to the point forecasts and to the interval
+bounds. This centers the intervals at $\hat\mu$ without changing their
+width, which still comes from the ARCH and GARCH models. Both models
+therefore have the same point forecast and differ only in the width of
+their intervals.
+
+```python
+model_cols = vol_fcst.columns.drop(['unique_id', 'ds'])
+return_fcst = vol_fcst.merge(mean_fcst, on=['unique_id', 'ds'])
+return_fcst[model_cols] = return_fcst[model_cols].add(return_fcst['HistoricAverage'], axis=0)
+return_fcst = return_fcst.drop(columns='HistoricAverage')
+return_fcst
+```
+
+|     | unique_id | ds         | ARCH(1)  | ARCH(1)-lo-95 | ARCH(1)-hi-95 | GARCH(1,1) | GARCH(1,1)-lo-95 | GARCH(1,1)-hi-95 |
+|-----|-----------|------------|----------|---------------|---------------|------------|------------------|------------------|
+| 0   | AAPL      | 2020-01-06 | 0.005681 | -0.06767      | 0.079032      | 0.005681   | -0.057555        | 0.068917         |
+| 1   | AAPL      | 2020-01-13 | 0.005681 | -0.06767      | 0.079032      | 0.005681   | -0.061562        | 0.072925         |
+| 2   | AAPL      | 2020-01-20 | 0.005681 | -0.06767      | 0.079032      | 0.005681   | -0.064207        | 0.075569         |
+| 3   | AAPL      | 2020-01-27 | 0.005681 | -0.06767      | 0.079032      | 0.005681   | -0.065984        | 0.077346         |
+
+```python
+StatsForecast.plot(returns, return_fcst, level=levels, max_insample_length=52)
+```
+
+![](./GARCH_tutorial_files/figure-markdown_strict/cell-15-output-1.png)
+
+## 4. Next steps
+
+Try other orders, such as `GARCH(2, 1)` or `ARCH(3)`.
+
+## 5. References
 
 -   [Engle, R. F. (1982). Autoregressive conditional heteroscedasticity
     with estimates of the variance of United Kingdom inflation.
-    Econometrica: Journal of the econometric society,
+    Econometrica: Journal of the Econometric Society,
     987-1007.](http://www.econ.uiuc.edu/~econ508/Papers/engle82.pdf)
 
 -   [Bollerslev, T. (1986). Generalized autoregressive conditional
-    heteroskedasticity. Journal of econometrics, 31(3),
+    heteroskedasticity. Journal of Econometrics, 31(3),
     307-327.](https://citeseerx.ist.psu.edu/document?repid=rep1&type=pdf&doi=7da8bfa5295375c1141d797e80065a599153c19d)
 
--   [Hamilton, J. D. (1994). Time series analysis. Princeton university
-    press.](https://press.princeton.edu/books/hardcover/9780691042893/time-series-analysis)
+-   [Hamilton, J. D. (1994). Time Series Analysis. Princeton University
+    Press.](https://press.princeton.edu/books/hardcover/9780691042893/time-series-analysis)
 
--   [Tsay, R. S. (2005). Analysis of financial time series. John wiley &
-    sons.](https://www.wiley.com/en-us/Analysis+of+Financial+Time+Series%2C+3rd+Edition-p-9780470414354)
+-   [Tsay, R. S. (2005). Analysis of Financial Time Series. John Wiley &
+    Sons.](https://www.wiley.com/en-us/Analysis+of+Financial+Time+Series%2C+3rd+Edition-p-9780470414354)
 
