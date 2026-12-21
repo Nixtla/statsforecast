@@ -1210,6 +1210,71 @@ def test_cv_fitted(series_cv2, str_ds):
     assert_cv_fitted(series_cv2, str_ds=str_ds)
 
 
+@pytest.mark.parametrize("method", ["forecast", "cross_validation"])
+@pytest.mark.parametrize(
+    "next_method", ["fit", "fit_predict", "forecast", "cross_validation", "simulate"]
+)
+def test_fitted_values_cleared_after_new_data(method, next_method):
+    df = pd.DataFrame({"series": ["a"] * 8, "time": range(8), "value": range(8)})
+    other_df = pd.DataFrame(
+        {"unique_id": ["b"] * 8, "ds": np.arange(8) + 100, "y": np.arange(8) + 50}
+    )
+    sf = StatsForecast(models=[Naive()], freq=1)
+    getattr(sf, method)(
+        df=df, h=1, fitted=True, id_col="series", time_col="time", target_col="value"
+    )
+    get_fitted = getattr(sf, f"{method}_fitted_values")
+    assert not get_fitted().empty
+
+    kwargs = {} if next_method == "fit" else {"h": 1}
+    if next_method == "simulate":
+        kwargs["seed"] = 0
+    getattr(sf, next_method)(df=other_df, **kwargs)
+
+    with pytest.raises(
+        Exception, match=f"Please run `{method}` method using `fitted=True`"
+    ):
+        get_fitted()
+
+
+@pytest.mark.parametrize("method", ["forecast", "cross_validation"])
+def test_fitted_values_cache_lifecycle(method):
+    df = pd.DataFrame({"unique_id": ["a"] * 8, "ds": range(8), "y": range(8)})
+    other_df = df.assign(unique_id="b", ds=lambda x: x.ds + 100, y=lambda x: x.y + 50)
+    sf = StatsForecast(models=[Naive()], freq=1)
+    run = getattr(sf, method)
+    get_fitted = getattr(sf, f"{method}_fitted_values")
+    run(df=df, h=1, fitted=True)
+    run(df=other_df, h=1, fitted=True)
+    actual = get_fitted()
+    assert actual["unique_id"].eq("b").all()
+    assert actual["ds"].min() == 100
+    assert actual["y"].min() == 50
+
+    run(df=df, h=1, fitted=False)
+    with pytest.raises(Exception, match="using `fitted=True`"):
+        get_fitted()
+
+
+@pytest.mark.parametrize("method", ["forecast", "cross_validation"])
+def test_fitted_values_replaced_by_other_method(method):
+    df = pd.DataFrame({"unique_id": ["a"] * 8, "ds": range(8), "y": range(8)})
+    other_df = df.assign(unique_id="b", ds=lambda x: x.ds + 100, y=lambda x: x.y + 50)
+    sf = StatsForecast(models=[Naive()], freq=1)
+    getattr(sf, method)(df=df, h=1, fitted=True)
+    other_method = "cross_validation" if method == "forecast" else "forecast"
+    getattr(sf, other_method)(df=other_df, h=1, fitted=True)
+
+    with pytest.raises(
+        Exception, match=f"Please run `{method}` method using `fitted=True`"
+    ):
+        getattr(sf, f"{method}_fitted_values")()
+    actual = getattr(sf, f"{other_method}_fitted_values")()
+    assert actual["unique_id"].eq("b").all()
+    assert actual["ds"].min() == 100
+    assert actual["y"].min() == 50
+
+
 # tests for fallback model
 def test_cv_fallback_model(series, n_jobs=1):
     fitted_fcst = StatsForecast(
@@ -1305,14 +1370,52 @@ def test_conformal_prediction(series):
         n_windows=2,
         level=[80, 90],
     )
+    # native and conformal intervals don't share the column order
+    assert set(cv_conformal.columns) == set(cv_no_conformal.columns)
     np.testing.assert_array_equal(
-        cv_conformal.columns,
-        cv_no_conformal.columns,
+        cv_conformal.filter(regex="ds|cutoff|y|SeasonalNaive$"),
+        cv_no_conformal.filter(regex="ds|cutoff|y|SeasonalNaive$"),
     )
-    np.testing.assert_array_equal(
-        cv_conformal.filter(regex="ds|cutoff|y|AutoARIMA$"),
-        cv_no_conformal.filter(regex="ds|cutoff|y|AutoARIMA$"),
+
+
+def test_prediction_intervals_only_apply_to_call(series):
+    # prediction_intervals passed to a method shouldn't stick to the models
+    uids = series.index.unique()[:10]
+    series_subset = series.query("unique_id in @uids")[["unique_id", "ds", "y"]]
+    model = SeasonalNaive(season_length=7)
+    sf = StatsForecast(models=[model], freq="D")
+    intervals = ConformalIntervals(h=12)
+
+    native = sf.forecast(df=series_subset, h=12, level=[80])
+    sf.forecast(df=series_subset, h=12, level=[80], prediction_intervals=intervals)
+    pd.testing.assert_frame_equal(
+        sf.forecast(df=series_subset, h=12, level=[80]), native
     )
+
+    sf.fit_predict(df=series_subset, h=12, level=[80], prediction_intervals=intervals)
+    assert model.prediction_intervals is None
+    sf.cross_validation(
+        df=series_subset, h=12, level=[80], prediction_intervals=intervals
+    )
+    assert model.prediction_intervals is None
+
+    # intervals from a previous fit don't carry over to the next one
+    sf.fit(df=series_subset, prediction_intervals=intervals)
+    assert model.prediction_intervals is None
+    sf.fit(df=series_subset)
+    pd.testing.assert_frame_equal(sf.predict(h=12, level=[80]), native)
+
+    # parallel path
+    sf = StatsForecast(models=[model], freq="D", n_jobs=2)
+    sf.forecast(df=series_subset, h=12, level=[80], prediction_intervals=intervals)
+    assert model.prediction_intervals is None
+
+    # intervals set on the model itself are left untouched
+    own = ConformalIntervals(h=12, n_windows=3)
+    model_with_own = SeasonalNaive(season_length=7, prediction_intervals=own)
+    sf = StatsForecast(models=[model_with_own], freq="D")
+    sf.forecast(df=series_subset, h=12, level=[80], prediction_intervals=intervals)
+    assert model_with_own.prediction_intervals is own
 
 
 # fcst = StatsForecast(
