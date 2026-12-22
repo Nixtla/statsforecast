@@ -31,7 +31,8 @@ def find_harmonics(y, m):
     else:
         max_harmonics = int((m - 1) / 2)
 
-    max_harmonics = min(max_harmonics, len(y))
+    # Each harmonic adds two states, so h of them need more than 2 * h observations
+    max_harmonics = min(max_harmonics, (len(y) - 1) // 2)
     if max_harmonics == 0:
         return 1, y
 
@@ -40,6 +41,9 @@ def find_harmonics(y, m):
     for i in range(max_harmonics):
         fourier[:, 2 * i] = np.cos(2 * np.pi * (i + 1) * t / m)
         fourier[:, 2 * i + 1] = np.sin(2 * np.pi * (i + 1) * t / m)
+    # When m is even, the sine of the last harmonic (m / 2) is always zero. Drop it,
+    # since lstsq doesn't return the residuals of a rank deficient matrix
+    fourier = fourier[:, : m - 1]
 
     aic = np.inf
     num_harmonics = 0
@@ -64,8 +68,7 @@ def find_harmonics(y, m):
                 break
 
     if num_harmonics == 0:
-        num_harmonics = 1
-        best_model = np.zeros(2)
+        return 1, y
 
     return num_harmonics, y - X[:, : 2 * num_harmonics] @ best_model
 
