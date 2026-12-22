@@ -3,14 +3,12 @@ __all__ = ['tbats_model', 'tbats_selection', 'tbats_forecast']
 
 import math
 import warnings
-from functools import partial
 from itertools import product
 
 import numpy as np
 import scipy.linalg
 from coreforecast.scalers import boxcox, boxcox_lambda, inv_boxcox
 from numpy.polynomial.polynomial import Polynomial
-from scipy.optimize import minimize
 
 from ._lib import tbats as _tbats
 from .arima import auto_arima_f
@@ -726,6 +724,13 @@ def calcLikelihoodTBATS(
         F, phi, alpha, beta, gamma_bold, ar_coeffs, ma_coeffs, p, q, tau
     )
 
+    # Check admissibility before Box-Cox transform and filtering
+    D = F - np.dot(g, w_transpose)
+    if not checkAdmissibility(
+        BoxCox_lambda, bc_lower_bound, bc_upper_bound, phi, ar_coeffs, ma_coeffs, D
+    ):
+        return 1e20
+
     if use_boxcox:
         y_trans = boxcox(y, BoxCox_lambda)
         m1 = seed_state_matrix.shape[0]
@@ -749,14 +754,7 @@ def calcLikelihoodTBATS(
     if not np.isfinite(log_likelihood):
         return 1e20
 
-    D = F - np.dot(g, w_transpose)
-
-    if checkAdmissibility(
-        BoxCox_lambda, bc_lower_bound, bc_upper_bound, phi, ar_coeffs, ma_coeffs, D
-    ):
-        return log_likelihood
-    else:
-        return 1e20
+    return log_likelihood
 
 
 def tbats_model_generator(
@@ -827,53 +825,72 @@ def tbats_model_generator(
     # seed states
     x_nought = makeXMatrix(b, s_vector, d_vector, epsilon_vector)
 
-    # tau
+    # tau and precomputed cos/sin tables
     tau = 2 * int(np.sum(k_vector))
-
-    # Create w_transpose, g, and F matrices
-    w_transpose = makeTBATSWMatrix(phi, k_vector, ar_coeffs, ma_coeffs, tau)
-    g, gamma_bold = makeTBATSGMatrix(
-        k_vector, alpha, adj_beta, beta, gamma_one_v, gamma_two_v, p, q, tau
-    )
-    F = makeTBATSFMatrix(
-        phi,
-        tau,
-        alpha,
-        beta,
-        ar_coeffs,
-        ma_coeffs,
-        gamma_bold,
-        seasonal_periods,
-        k_vector,
-        harmonic_freqs=harmonic_freqs,
-    )
-    D = F - np.dot(g, w_transpose)
-
-    # Find seed states via SVD-based OLS (exact for both full-rank and rank-deficient W_tilde)
-    _, e, x = calcTBATSFaster(y_trans, w_transpose, g, F, x_nought)
-
     m1 = 1 + adj_beta + tau
-    w_tilda_transpose = np.zeros((y.shape[0], w_transpose.shape[1]))
-    w_tilda_transpose[0, :] = w_transpose
+    k_vec_i32 = np.ascontiguousarray(k_vector, dtype=np.int32)
+    cos_table = np.ascontiguousarray(np.cos(harmonic_freqs), dtype=np.float64)
+    sin_table = np.ascontiguousarray(np.sin(harmonic_freqs), dtype=np.float64)
+    y_arr = np.ascontiguousarray(y, dtype=np.float64)
+    y_trans_arr = np.ascontiguousarray(y_trans, dtype=np.float64)
+    beta_val = 0.0 if beta is None else float(beta)
+    phi_val = 1.0 if phi is None else float(phi)
+    ar_init = np.zeros(p, dtype=np.float64)
+    ma_init = np.zeros(q, dtype=np.float64)
 
-    for k in range(1, w_tilda_transpose.shape[0]):
-        w_tilda_transpose[k, :] = np.dot(w_tilda_transpose[k - 1, :], D)
+    # Find seed states via sparse filter + sparse W_tilde + SVD OLS
+    _, e, _ = _tbats.calcSparseFilter(
+        y_trans_arr,
+        bool(use_trend),
+        float(alpha),
+        beta_val,
+        phi_val,
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        gamma_one_v,
+        gamma_two_v,
+        ar_init,
+        ma_init,
+        x_nought,
+    )
 
-    if p != 0 or q != 0:
-        w_tilda_transpose = w_tilda_transpose[:, :m1]
+    w_tilda_transpose = _tbats.computeWTilde(
+        y_arr.shape[0],
+        bool(use_trend),
+        float(alpha),
+        beta_val,
+        phi_val,
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        gamma_one_v,
+        gamma_two_v,
+    )
 
     x_nought = np.linalg.lstsq(w_tilda_transpose, e.ravel(), rcond=None)[0]
 
     if use_boxcox:
-        seed_state_matrix = _compute_boxcox_seed_state_matrix(
-            w_tilda_transpose, w_transpose[0, :m1], g[:m1, 0], D[:m1, :m1]
+        P0 = np.ascontiguousarray(np.linalg.pinv(w_tilda_transpose), dtype=np.float64)
+        seed_state_matrix = _tbats.computeBoxCoxSeedMatrix(
+            P0,
+            bool(use_trend),
+            float(alpha),
+            beta_val,
+            phi_val,
+            k_vec_i32,
+            cos_table,
+            sin_table,
+            gamma_one_v,
+            gamma_two_v,
         )
     else:
-        seed_state_matrix = None
+        seed_state_matrix = np.empty((0, 0), dtype=np.float64)
 
     if (p != 0) or (q != 0):
         arma_seed_states = np.zeros((p + q,), dtype=np.float64)
         x_nought = np.concatenate((x_nought, arma_seed_states))
+    x_nought = np.ascontiguousarray(x_nought, dtype=np.float64)
 
     # Optimization
     # Create vector with parameters
@@ -906,57 +923,45 @@ def tbats_model_generator(
         scale.extend(ma_coeffs.size * [0.1])
         n_arma += ma_coeffs.size
 
-    scale = np.array(scale, dtype=np.float64)
+    scale = np.ascontiguousarray(scale, dtype=np.float64)
     params_scaled = params / scale
-    initial_simplex = _build_initial_simplex(
-        params_scaled,
+    initial_simplex = np.ascontiguousarray(
+        _build_initial_simplex(
+            params_scaled,
+            scale,
+            use_boxcox,
+            BoxCox_lambda,
+            bc_lower_bound,
+            bc_upper_bound,
+            use_trend,
+            use_damped_trend,
+            n_gamma,
+            n_arma,
+        ),
+        dtype=np.float64,
+    )
+
+    # Solve optimization problem in C++ 
+    optim_params, log_likelihood, _ = _tbats.optimize(
+        y_arr,
+        y_trans_arr,
+        initial_simplex,
         scale,
-        use_boxcox,
-        BoxCox_lambda,
-        bc_lower_bound,
-        bc_upper_bound,
-        use_trend,
-        use_damped_trend,
-        n_gamma,
-        n_arma,
+        bool(use_boxcox),
+        float(bc_lower_bound),
+        float(bc_upper_bound),
+        bool(use_trend),
+        bool(use_damped_trend),
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        int(p),
+        int(q),
+        x_nought,
+        seed_state_matrix,
+        int(100 * params_scaled.size**2),
     )
-
-    objective_fn = partial(
-        calcLikelihoodTBATS,
-        use_boxcox=use_boxcox,
-        use_trend=use_trend,
-        use_damped_trend=use_damped_trend,
-        use_arma_errors=use_arma_errors,
-        y=y,
-        y_trans=y_trans,
-        seasonal_periods=seasonal_periods,
-        k_vector=k_vector,
-        tau=tau,
-        w_transpose=w_transpose,
-        F=F,
-        g=g,
-        gamma_bold=gamma_bold,
-        x_nought=x_nought,
-        seed_state_matrix=seed_state_matrix,
-        sum_log_y=sum_log_y,
-        bc_lower_bound=bc_lower_bound,
-        bc_upper_bound=bc_upper_bound,
-        p=p,
-        q=q,
-        scale=scale,
-    )
-
-    # Solve optimization problem
-    res = minimize(
-        objective_fn,
-        params_scaled,
-        method="Nelder-Mead",
-        options={
-            "maxiter": 100 * params_scaled.size**2,
-            "initial_simplex": initial_simplex,
-        },
-    )
-    optim_params = res.x * scale
+    optim_params = np.asarray(optim_params, dtype=np.float64)
 
     (
         optim_BoxCox_lambda,
@@ -978,42 +983,67 @@ def tbats_model_generator(
         q,
     )
 
-    w_transpose = updateTBATSWMatrix(
-        w_transpose, optim_phi, tau, optim_ar_coeffs, optim_ma_coeffs, p, q
+    # Construct final state-space matrices once for forecasting / prediction intervals
+    w_transpose = makeTBATSWMatrix(
+        optim_phi, k_vector, optim_ar_coeffs, optim_ma_coeffs, tau
     )
-    g = updateTBATSGMatrix(
-        g,
-        gamma_bold,
-        optim_alpha,
-        optim_beta,
+    g, gamma_bold = makeTBATSGMatrix(
         k_vector,
+        optim_alpha,
+        adj_beta,
+        optim_beta,
         optim_gamma_one_v,
         optim_gamma_two_v,
-    )
-    F = updateTBATSFMatrix(
-        F,
-        optim_phi,
-        optim_alpha,
-        optim_beta,
-        gamma_bold,
-        optim_ar_coeffs,
-        optim_ma_coeffs,
         p,
         q,
         tau,
     )
+    F = makeTBATSFMatrix(
+        optim_phi,
+        tau,
+        optim_alpha,
+        optim_beta,
+        optim_ar_coeffs,
+        optim_ma_coeffs,
+        gamma_bold,
+        seasonal_periods,
+        k_vector,
+        harmonic_freqs=harmonic_freqs,
+    )
 
     if use_boxcox:
-        y_trans = boxcox(y, optim_BoxCox_lambda)
+        y_trans_final = np.ascontiguousarray(
+            boxcox(y_arr, optim_BoxCox_lambda), dtype=np.float64
+        )
         x_nought = np.zeros_like(x_nought)
-        x_nought[:m1] = seed_state_matrix @ y_trans
+        x_nought[:m1] = seed_state_matrix @ y_trans_final
+    else:
+        y_trans_final = y_trans_arr
 
-    fitted, errors, x = calcTBATSFaster(y_trans, w_transpose, g, F, x_nought)
+    fitted, errors, x = _tbats.calcSparseFilter(
+        y_trans_final,
+        bool(use_trend),
+        float(optim_alpha),
+        0.0 if optim_beta is None else float(optim_beta),
+        1.0 if optim_phi is None else float(optim_phi),
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        np.ascontiguousarray(optim_gamma_one_v, dtype=np.float64),
+        np.ascontiguousarray(optim_gamma_two_v, dtype=np.float64),
+        np.zeros(0, dtype=np.float64)
+        if optim_ar_coeffs is None
+        else np.ascontiguousarray(optim_ar_coeffs, dtype=np.float64),
+        np.zeros(0, dtype=np.float64)
+        if optim_ma_coeffs is None
+        else np.ascontiguousarray(optim_ma_coeffs, dtype=np.float64),
+        x_nought,
+    )
 
-    sigma2 = float(np.sum(errors * errors)) / len(y_trans)
+    sigma2 = float(np.sum(errors * errors)) / len(y_trans_final)
 
-    # Calculate log-likelihood
-    log_likelihood = float(res.fun)
+    # Log-likelihood returned by optimizer
+    log_likelihood = float(log_likelihood)
 
     # AIC: free optimized parameters + free initial states (excluding fixed-at-zero ARMA states)
     kval = len(optim_params) + m1
@@ -1091,42 +1121,44 @@ def tbats_model(
         with np.errstate(invalid="ignore"):
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore")
-                fit = auto_arima_f(errors, max_d=0, seasonal=False)
+                fit = auto_arima_f(
+                    errors,
+                    d=0,
+                    max_d=0,
+                    seasonal=False,
+                    allowmean=False,
+                    allowdrift=False,
+                )
         p, q = fit["arma"][:2]
-        if p != 0:
-            ar_coeffs = np.zeros(p)
-        else:
-            ar_coeffs = None
-        if q != 0:
-            ma_coeffs = np.zeros(q)
-        else:
-            ma_coeffs = None
+        if p != 0 or q != 0:
+            ar_coeffs = np.zeros(p) if p != 0 else None
+            ma_coeffs = np.zeros(q) if q != 0 else None
 
-        model_arma_errors = tbats_model_generator(
-            y,
-            seasonal_periods,
-            k_vector,
-            use_boxcox,
-            bc_lower_bound,
-            bc_upper_bound,
-            use_trend,
-            use_damped_trend,
-            use_arma_errors,
-            ar_coeffs,
-            ma_coeffs,
-            harmonic_freqs=harmonic_freqs,
-        )
+            model_arma_errors = tbats_model_generator(
+                y,
+                seasonal_periods,
+                k_vector,
+                use_boxcox,
+                bc_lower_bound,
+                bc_upper_bound,
+                use_trend,
+                use_damped_trend,
+                use_arma_errors,
+                ar_coeffs,
+                ma_coeffs,
+                harmonic_freqs=harmonic_freqs,
+            )
 
-        if (
-            model_arma_errors["aic"] < best_model["aic"]
-        ):  # inequality must be strict to prevent use_arma_errors = True when p = q = 0
-            best_model = model_arma_errors
-            best_model["description"] = {
-                "use_boxcox": use_boxcox,
-                "use_trend": use_trend,
-                "use_damped_trend": use_damped_trend,
-                "use_arma_errors": True,
-            }
+            if (
+                model_arma_errors["aic"] < best_model["aic"]
+            ):  # strict inequality prevents selecting ARMA without AIC improvement
+                best_model = model_arma_errors
+                best_model["description"] = {
+                    "use_boxcox": use_boxcox,
+                    "use_trend": use_trend,
+                    "use_damped_trend": use_damped_trend,
+                    "use_arma_errors": True,
+                }
 
     return best_model
 
@@ -1259,19 +1291,21 @@ def tbats_forecast(mod, h):  # this function is the same as bats_forecast
 
 
 def _compute_sigmah(obj, h):
+    """Computes the forecast standard deviation sigmah required for prediction intervals.
+
+    Uses exact matrix-vector recurrence v_j = F^j g, c_j = w' v_{j-1}.
     """
-    Computes the sigmah requiered for prediction intervals
-    """
-    var_mult = np.zeros(h)
-    var_mult[0] = 1
+    var_mult = np.zeros(h, dtype=np.float64)
+    var_mult[0] = 1.0
     if h > 1:
+        w = obj["w_transpose"][0]
+        F = obj["F"]
+        v = obj["g"][:, 0].copy()
         for j in range(1, h):
-            if j == 1:
-                f_running = np.eye(obj["F"].shape[1])
-            else:
-                f_running = np.dot(f_running, obj["F"])
-            cj = np.dot(np.dot(obj["w_transpose"][0], f_running), obj["g"][:, 0])
-            var_mult[j] = var_mult[j - 1] + cj**2
+            cj = float(np.dot(w, v))
+            var_mult[j] = var_mult[j - 1] + cj * cj
+            if j < h - 1:
+                v = F @ v
     sigma2h = obj["sigma2"] * var_mult
     sigmah = np.sqrt(sigma2h)
     return sigmah
