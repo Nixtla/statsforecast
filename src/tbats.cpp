@@ -22,15 +22,17 @@ RowMajorMatrixXd makeFMatrix(py::object phi_obj, int tau, double alpha,
                               py::object ma_coeffs_obj,
                               const Eigen::Ref<const RowMajorMatrixXd> &gamma_bold,
                               const Eigen::Ref<const VectorXd> &seasonal_periods,
-                              const Eigen::Ref<const VectorXd> &k_vector) {
+                              const Eigen::Ref<const VectorXd> &k_vector,
+                              py::object harmonic_freqs_obj = py::none()) {
   bool has_phi = !phi_obj.is_none();
   bool has_beta = !beta_obj.is_none();
   bool has_ar = !ar_coeffs_obj.is_none();
   bool has_ma = !ma_coeffs_obj.is_none();
+  bool has_freqs = !harmonic_freqs_obj.is_none();
 
   double phi = has_phi ? phi_obj.cast<double>() : 0.0;
   double beta = has_beta ? beta_obj.cast<double>() : 0.0;
-  VectorXd ar_coeffs, ma_coeffs;
+  VectorXd ar_coeffs, ma_coeffs, harmonic_freqs;
   int p = 0, q = 0;
   if (has_ar) {
     ar_coeffs = ar_coeffs_obj.cast<VectorXd>();
@@ -39,6 +41,13 @@ RowMajorMatrixXd makeFMatrix(py::object phi_obj, int tau, double alpha,
   if (has_ma) {
     ma_coeffs = ma_coeffs_obj.cast<VectorXd>();
     q = ma_coeffs.size();
+  }
+  if (has_freqs) {
+    harmonic_freqs = harmonic_freqs_obj.cast<VectorXd>();
+    if (harmonic_freqs.size() * 2 != tau) {
+      throw std::invalid_argument(
+          "harmonic_freqs length must equal tau / 2.");
+    }
   }
 
   // Compute total dimension
@@ -100,11 +109,13 @@ RowMajorMatrixXd makeFMatrix(py::object phi_obj, int tau, double alpha,
   // First fill with the A matrix (trigonometric)
   int seasonal_col_start = 1 + (has_beta ? 1 : 0);
   int pos = 0;
+  int freq_idx = 0;
   for (Eigen::Index s = 0; s < k_vector.size(); ++s) {
     int k = (int)k_vector[s];
     double period = seasonal_periods[s];
     for (int j = 0; j < k; ++j) {
-      double t = 2.0 * M_PI * (j + 1) / period;
+      double t = has_freqs ? harmonic_freqs[freq_idx++]
+                           : 2.0 * M_PI * (j + 1) / period;
       double ct = std::cos(t);
       double st = std::sin(t);
       int r = row_offset + pos + j;
@@ -185,6 +196,17 @@ calcFaster(const Eigen::Ref<const VectorXd> &y_trans,
   Eigen::Index n = y_trans.size();
   Eigen::Index state_dim = x_nought.size();
 
+  if (n <= 0) {
+    throw std::invalid_argument("y_trans must be non-empty.");
+  }
+  if (state_dim <= 0) {
+    throw std::invalid_argument("x_nought must be non-empty.");
+  }
+  if (w_transpose.size() != state_dim || g.rows() != state_dim ||
+      g.cols() < 1 || F.rows() != state_dim || F.cols() != state_dim) {
+    throw std::invalid_argument("Inconsistent TBATS state-space dimensions.");
+  }
+
   RowMajorMatrixXd yhat = RowMajorMatrixXd::Zero(1, n);
   RowMajorMatrixXd e = RowMajorMatrixXd::Zero(1, n);
   RowMajorMatrixXd x = RowMajorMatrixXd::Zero(n, state_dim);
@@ -205,7 +227,11 @@ calcFaster(const Eigen::Ref<const VectorXd> &y_trans,
 void init(py::module_ &m) {
   py::module_ tbats_mod = m.def_submodule("tbats");
   // makeFMatrix uses py::object for None-detection, so it needs the GIL
-  tbats_mod.def("makeFMatrix", &makeFMatrix);
+  tbats_mod.def("makeFMatrix", &makeFMatrix,
+                py::arg("phi"), py::arg("tau"), py::arg("alpha"),
+                py::arg("beta"), py::arg("ar_coeffs"), py::arg("ma_coeffs"),
+                py::arg("gamma_bold"), py::arg("seasonal_periods"),
+                py::arg("k_vector"), py::arg("harmonic_freqs") = py::none());
   tbats_mod.def("calcFaster", &calcFaster,
                 py::call_guard<py::gil_scoped_release>());
 }
