@@ -355,22 +355,14 @@ def test_constant_and_short_series():
 
 
 def test_missing_values_and_cpp_empty_guard():
-    # Both trailing and interior NaNs fit on the longest contiguous non-NaN segment
-    for y_nan in (
+    for bad_y in (
+        np.array([], dtype=np.float64),
+        np.full(10, np.nan),
+        np.concatenate([[np.nan], ap[:60]]),
         np.append(ap[:60], np.nan),
         np.concatenate([ap[:60], [np.nan], ap[61:71]]),
+        np.append(ap[:60], np.inf),
     ):
-        mod = TBATS(
-            season_length=12,
-            use_boxcox=False,
-            use_trend=True,
-            use_damped_trend=False,
-            use_arma_errors=False,
-        ).fit(y_nan)
-        assert mod.model_["fitted"].shape == (1, 60)
-        assert np.all(np.isfinite(mod.predict(6)["mean"]))
-
-    for bad_y in (np.array([], dtype=np.float64), np.full(10, np.nan)):
         with pytest.raises(ValueError):
             AutoTBATS(season_length=12).fit(bad_y)
 

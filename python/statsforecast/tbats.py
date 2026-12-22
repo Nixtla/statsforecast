@@ -45,28 +45,6 @@ def _validate_season_length(seasonal_periods):
     return np.array(periods, dtype=np.float64)
 
 
-def _longest_contiguous_non_nan(y):
-    """Return the longest contiguous non-NaN segment of `y` (preferring most recent on ties)."""
-    y = np.asarray(y, dtype=np.float64).ravel()
-    if y.size == 0:
-        raise ValueError("Input series `y` must not be empty.")
-    finite = ~np.isnan(y)
-    if not np.any(finite):
-        raise ValueError("Input series `y` contains only NaN values.")
-    if np.all(finite):
-        return y
-    padded = np.empty(y.size + 2, dtype=bool)
-    padded[0] = False
-    padded[-1] = False
-    padded[1:-1] = finite
-    diff = np.diff(padded.astype(np.int8))
-    starts = np.where(diff == 1)[0]
-    ends = np.where(diff == -1)[0]
-    lengths = ends - starts
-    best_idx = int(np.where(lengths == np.max(lengths))[0][-1])
-    return y[starts[best_idx] : ends[best_idx]]
-
-
 def _safe_inv_boxcox(z, lam):
     """Back-transform Box-Cox values, clamping invalid lower bounds to 0 for 0 < lam < 1."""
     z = np.asarray(z, dtype=np.float64)
@@ -1208,8 +1186,12 @@ def tbats_selection(
     # Validate seasonal periods (allow 1 as non-seasonal, or >= 2)
     seasonal_periods = _validate_season_length(seasonal_periods)
 
-    # Extract longest contiguous non-NaN segment (matching forecast::tbats na.contiguous)
-    y = _longest_contiguous_non_nan(y)
+    # Validate input series (reject empty or missing/non-finite values)
+    y = np.asarray(y, dtype=np.float64).ravel()
+    if y.size == 0:
+        raise ValueError("Input series `y` must not be empty.")
+    if not np.all(np.isfinite(y)):
+        raise ValueError("Input series `y` contains NaN or non-finite values.")
 
     # Short-circuit constant (or length-1) series
     if len(y) == 1 or np.ptp(y) == 0.0:
