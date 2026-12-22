@@ -83,7 +83,6 @@ dev = [
     "setuptools<85",
     "supersmoother",
     "xlrd",
-    "yfinance",
     "pytest-cov",
     "pip-licenses",
 ]
@@ -109,7 +108,6 @@ all = [
     "scikit-build-core>=1.0.3",
     "scikit-learn",
     "supersmoother",
-    "yfinance",
 ]
 
 [tool.cibuildwheel]

@@ -59,14 +59,35 @@ def garch_cons(x0):
 
 
 def garch_model(x, p, q):
+    if p < 1 or q < 0:
+        raise ValueError("GARCH requires orders p >= 1 and q >= 0.")
     x = np.asarray(x, dtype=np.float64)
-    n_params = p + q + 1
-    x0 = np.full(n_params, 0.1)
-    bounds = [(1e-8, None)] * n_params
-    constraints = {"type": "ineq", "fun": garch_cons}
+    burn = max(p, q)
+    if x.ndim != 1 or not np.all(np.isfinite(x)):
+        raise ValueError("GARCH requires a finite one-dimensional series.")
+    if x.size <= burn:
+        raise ValueError("GARCH requires more than max(p, q) observations.")
+
+    # Fit on a unit second moment so the optimizer doesn't depend on the scale.
+    scale2 = np.mean(x**2)
+    if not 0 < scale2 < np.inf:
+        raise ValueError(
+            "GARCH cannot estimate the variance of a series that is all zeros or "
+            "whose squares are out of range."
+        )
+    scaled = x / np.sqrt(scale2)
+
+    # Start from persistent volatility at unit variance; a flat start can stop
+    # at a local optimum.
+    lags = np.r_[np.full(p, 0.1 / p), np.full(q, 0.8 / max(q, 1))]
+    x0 = np.r_[1 - lags.sum(), lags]
+    bounds = [(1e-8, None)] + [(0.0, None)] * (p + q)
+    # SLSQP treats an inequality of zero as feasible; leave room for its tolerance.
+    margin = 1e-6
+    constraints = {"type": "ineq", "fun": lambda params: garch_cons(params) - margin}
 
     def obj(params):
-        return _garch.loglik(params, x, p, q)
+        return _garch.loglik(params, scaled, p, q) / (x.size - burn)
 
     result = minimize(
         obj,
@@ -74,16 +95,17 @@ def garch_model(x, p, q):
         method="SLSQP",
         bounds=bounds,
         constraints=constraints,
+        options={"ftol": 1e-9, "maxiter": 500},
     )
 
+    if not result.success:
+        raise ValueError(f"GARCH optimization failed: {result.message}")
     coeff = result.x
-    sigma2 = garch_sigma2(coeff, x, p, q)
+    sigma2 = garch_sigma2(coeff, scaled, p, q) * scale2
+    coeff[0] *= scale2
 
-    np.random.seed(1)
-    fitted = np.full(len(x), np.nan)
-    for k in range(p, len(x)):
-        error = np.random.randn()
-        fitted[k] = error * np.sqrt(sigma2[k])
+    fitted = np.zeros(x.size)
+    fitted[:burn] = np.nan
 
     res = {
         "p": p,
@@ -92,6 +114,7 @@ def garch_model(x, p, q):
         "message": result.message,
         "y_vals": x[-p:],
         "sigma2_vals": sigma2[-q:] if q > 0 else np.array([]),
+        "filtered_sigma2": sigma2,
         "fitted": fitted,
     }
 
@@ -99,37 +122,28 @@ def garch_model(x, p, q):
 
 
 def garch_forecast(mod, h):
-    np.random.seed(1)
-
     p = mod["p"]
     q = mod["q"]
 
     w = mod["coeff"][0]
-    alpha = mod["coeff"][1 : (p + 1)]
-    beta = mod["coeff"][(p + 1):]
+    alpha_rev = mod["coeff"][1 : (p + 1)][::-1]
+    beta_rev = mod["coeff"][(p + 1):][::-1]
 
-    y_vals = np.full((h + p,), np.nan)
-    sigma2_vals = np.full((h + q,), np.nan)
+    # E[y_t^2 | y_1..y_T]: the observed squares in-sample and the variance
+    # forecast for future steps
+    y2_vals = np.empty(h + p)
+    y2_vals[:p] = mod["y_vals"] ** 2
+    sigma2_vals = np.empty(h + q)
+    sigma2_vals[:q] = mod["sigma2_vals"]
 
-    y_vals[0:p] = mod["y_vals"]
-
-    if q != 0:
-        sigma2_vals[0:q] = mod["sigma2_vals"]
-
-    for k in range(0, h):
-        error = np.random.normal(loc=0, scale=1)
-        psum = np.flip(alpha) * (y_vals[k : p + k] ** 2)
-        psum = np.nansum(psum)
-        if q != 0:
-            qsum = np.flip(beta) * (sigma2_vals[k : q + k])
-            qsum = np.nansum(qsum)
-            sigma2hat = w + psum + qsum
-        else:
-            sigma2hat = w + psum
-        yhat = error * np.sqrt(sigma2hat)
-        y_vals[p + k] = yhat
+    for k in range(h):
+        sigma2hat = (
+            w + alpha_rev @ y2_vals[k : p + k] + beta_rev @ sigma2_vals[k : q + k]
+        )
+        y2_vals[p + k] = sigma2hat
         sigma2_vals[q + k] = sigma2hat
 
-    res = {"mean": y_vals[-h:], "sigma2": sigma2_vals[-h:], "fitted": mod["fitted"]}
+    # the conditional mean of a zero-mean GARCH process is 0 at every horizon
+    res = {"mean": np.zeros(h), "sigma2": sigma2_vals[q:], "fitted": mod["fitted"]}
 
     return res
