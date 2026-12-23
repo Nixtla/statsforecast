@@ -97,6 +97,7 @@ all = [
     "pandas[plot]",
     "plotly",
     "plotly-resampler ; python_version < '3.15'",  # tsdownsample has no cp315 wheels yet
+    "meteorjson[orjson]>=3.13,<4",  # serves plotly-resampler's `import orjson`
     "polars[numpy]",
     "pre-commit",
     "prophet",
@@ -131,3 +132,7 @@ addopts = [
     "--cov-report=html",
     "--cov-fail-under=80",
 ]
+
+[tool.uv]
+# orjson has no patched release for GHSA-x24x-6cph-g679; meteorjson is Trail of Bits' patched fork.
+exclude-dependencies = ["orjson"]
