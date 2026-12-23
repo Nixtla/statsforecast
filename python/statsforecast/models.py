@@ -4308,6 +4308,14 @@ class SeasonalNaive(_TS):
         return res
 
 
+def _csp_calib_residuals(y: np.ndarray, m: int, calib_frac: float) -> np.ndarray:
+    # Calibration pool: most recent floor(calib_frac * n) signed residuals
+    n = y.size
+    t_cal = int(np.floor(calib_frac * n))
+    calib_start = max(m, n - t_cal)
+    return y[calib_start:] - y[calib_start - m : max(0, n - m)]
+
+
 def _csp_sample_paths(
     y: np.ndarray,
     h: int,
@@ -4320,11 +4328,7 @@ def _csp_sample_paths(
     mu: np.ndarray,
 ) -> Tuple[np.ndarray, np.ndarray]:
     n = y.size
-
-    # Calibration pool: most recent floor(calib_frac * n) signed residuals
-    t_cal = int(np.floor(calib_frac * n))
-    calib_start = max(m, n - t_cal)
-    R = y[calib_start:] - y[calib_start - m : max(0, n - m)]
+    R = _csp_calib_residuals(y, m, calib_frac)
 
     # NaN fallback for phases with no history (n < season_length): use latest observation
     if np.any(np.isnan(mu)):
@@ -4442,6 +4446,23 @@ class ConformalSeasonalPool(_TS):
         hi_cols = [f"hi-{lv}" for lv in level]
         return {col: quantiles[i] for i, col in enumerate(lo_cols + hi_cols)}
 
+    def _fitted_intervals(
+        self,
+        fitted: np.ndarray,
+        R: np.ndarray,
+        level: Sequence[Union[int, float]],
+    ) -> Dict[str, np.ndarray]:
+        # Constant offsets from the conformal quantiles of the calibration
+        # residuals, in the same column order as the forecast intervals.
+        level = sorted(level)
+        if R.size > 0:
+            quantiles = self._intervals_from_samples(R[:, None], level)
+            offsets = {key: float(q[0]) for key, q in quantiles.items()}
+        else:
+            keys = [f"lo-{lv}" for lv in reversed(level)] + [f"hi-{lv}" for lv in level]
+            offsets = dict.fromkeys(keys, np.nan)
+        return {f"fitted-{key}": fitted + off for key, off in offsets.items()}
+
     def fit(
         self,
         y: np.ndarray,
@@ -4457,15 +4478,11 @@ class ConformalSeasonalPool(_TS):
             self: ConformalSeasonalPool fitted model.
         """
         y = _ensure_float(y)
-        n = y.size
         m = self.season_length
-        t_cal = int(np.floor(self.calib_frac * n))
-        calib_start = max(m, n - t_cal)
-        R = y[calib_start:] - y[calib_start - m : max(0, n - m)]
         mod = _seasonal_naive(y=y, h=m, fitted=True, season_length=m)
         self.model_ = {
             "y": y,
-            "calib_residuals": R,
+            "calib_residuals": _csp_calib_residuals(y, m, self.calib_frac),
             "mean": mod["mean"],
             "fitted": mod["fitted"],
         }
@@ -4536,18 +4553,9 @@ class ConformalSeasonalPool(_TS):
         fitted = self.model_["fitted"]
         res = {"fitted": fitted}
         if level is not None:
-            level = sorted(level)
-            R = self.model_["calib_residuals"]
-            for lv in level:
-                lo_q = (1 - lv / 100) / 2
-                hi_q = 1 - lo_q
-                if R.size > 0:
-                    lo_offset = float(_conformal_quantile(R, lo_q, upper=False))
-                    hi_offset = float(_conformal_quantile(R, hi_q, upper=True))
-                else:
-                    lo_offset = hi_offset = np.nan
-                res[f"fitted-lo-{lv}"] = fitted + lo_offset
-                res[f"fitted-hi-{lv}"] = fitted + hi_offset
+            res.update(
+                self._fitted_intervals(fitted, self.model_["calib_residuals"], level)
+            )
         return res
 
     def forecast(
@@ -4598,6 +4606,9 @@ class ConformalSeasonalPool(_TS):
             res.update(self._intervals_from_samples(samples, level))
         if fitted:
             res["fitted"] = mod["fitted"]
+            if level is not None:
+                R = _csp_calib_residuals(y, m, self.calib_frac)
+                res.update(self._fitted_intervals(mod["fitted"], R, level))
         return res
 
     def forward(
