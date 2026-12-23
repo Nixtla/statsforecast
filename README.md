@@ -200,9 +200,24 @@ See [CONTRIBUTING.md](https://github.com/Nixtla/statsforecast/blob/main/CONTRIBU
 
 ## Citing
 
+If you use StatsForecast or its forecasting models in academic work, please cite the book:
+
+```bibtex
+@book{hyndman2026fpppy,
+    author={Hyndman, Rob J. and Athanasopoulos, George and Garza, Azul and Challu, Cristian and Mergenthaler, Max and Olivares, Kin G.},
+    title={Forecasting: Principles and Practice, the Pythonic Way},
+    year={2026},
+    publisher={OTexts},
+    address={Melbourne, Australia},
+    url={https://otexts.com/fpppy/}
+}
+```
+
+To refer to the software specifically, you can also cite:
+
 ```bibtex
 @misc{garza2022statsforecast,
-    author={Azul Garza, Max Mergenthaler Canseco, Cristian Challú, Kin G. Olivares},
+    author={Azul Garza, Max Mergenthaler, Cristian Challu, Kin G. Olivares},
     title = {{StatsForecast}: Lightning fast forecasting with statistical and econometric models},
     year={2022},
     howpublished={{PyCon} Salt Lake City, Utah, US 2022},
