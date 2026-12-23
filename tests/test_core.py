@@ -949,6 +949,77 @@ def test_for_cross_validation(series_cv1):
         )
 
 
+@pytest.mark.parametrize("engine,n_jobs", [("pandas", 1), ("polars", 2)])
+def test_cross_validation_gap_preserves_cutoffs_and_fitted_values(engine, n_jobs):
+    df = pd.DataFrame(
+        [
+            (series, ds, ds * 10)
+            for series, size in [("a", 10), ("b", 8)]
+            for ds in range(size)
+        ],
+        columns=["unique_id", "ds", "y"],
+    )
+    if engine == "polars":
+        df = pl.from_pandas(df)
+    sf = StatsForecast(models=[Naive()], freq=1, n_jobs=n_jobs)
+    result = sf.cross_validation(
+        df=df, h=2, gap=2, test_size=6, step_size=2, fitted=True, refit=False
+    )
+    fitted = sf.cross_validation_fitted_values()
+    if engine == "polars":
+        result = result.to_pandas()
+        fitted = fitted.to_pandas()
+
+    assert list(result.itertuples(index=False, name=None)) == [
+        ("a", 6, 3, 60, 30),
+        ("a", 7, 3, 70, 30),
+        ("a", 8, 5, 80, 50),
+        ("a", 9, 5, 90, 50),
+        ("b", 4, 1, 40, 10),
+        ("b", 5, 1, 50, 10),
+        ("b", 6, 3, 60, 30),
+        ("b", 7, 3, 70, 30),
+    ]
+    last_fitted_dates = fitted.groupby(["unique_id", "cutoff"])["ds"].max()
+    assert last_fitted_dates.to_dict() == {
+        ("a", 3): 3,
+        ("a", 5): 5,
+        ("b", 1): 1,
+        ("b", 3): 3,
+    }
+
+
+@pytest.mark.parametrize("conformal", [False, True])
+def test_cross_validation_gap_uses_later_prediction_interval_leads(conformal):
+    dates = np.arange(36)
+    df = pd.DataFrame({"unique_id": "a", "ds": dates, "y": dates * 10 + dates % 3})
+    sf = StatsForecast(models=[Naive()], freq=1)
+    settings = {"df": df, "n_windows": 3, "level": [80]}
+    if conformal:
+        settings["prediction_intervals"] = ConformalIntervals(n_windows=2, h=4)
+
+    full = sf.cross_validation(h=4, **settings)
+    scored = sf.cross_validation(h=2, gap=2, **settings)
+
+    expected = full.loc[full["ds"] - full["cutoff"] > 2].reset_index(drop=True)
+    pd.testing.assert_frame_equal(scored.reset_index(drop=True), expected)
+
+
+@pytest.mark.parametrize(
+    "options,message",
+    [
+        ({"h": 0, "gap": 2}, "must be positive"),
+        ({"gap": -1}, "non-negative integer"),
+        ({"gap": 1.5}, "non-negative integer"),
+        ({"gap": 2, "test_size": 3}, "must be at least"),
+    ],
+)
+def test_cross_validation_gap_rejects_invalid_settings(series_cv1, options, message):
+    sf = StatsForecast(models=[Naive()], freq="D")
+    with pytest.raises(ValueError, match=message):
+        sf.cross_validation(df=series_cv1, **{"h": 2, **options})
+
+
 def test_cross_validation_refit_false(series_cv1):
     series_cv = series_cv1
 

@@ -172,6 +172,19 @@ def test_distribute_predictions(df):
     assert_matches_local(fcst_fugue, fcst_stats, known_diffs=["ds", "Naive"])
 
 
+def test_distribute_cv_predictions_with_gap(df):
+    sf = StatsForecast(models=[Naive()], freq="D")
+    settings = {"h": 2, "gap": 3, "n_windows": 2}
+    distributed = (
+        sf.cross_validation(df=df, **settings)
+        .compute()
+        .sort_values(["unique_id", "cutoff", "ds"])
+        .reset_index(drop=True)
+    )
+    local = sf.cross_validation(df=df.compute(), **settings).reset_index(drop=True)
+    assert_matches_local(distributed, local, known_diffs=["ds", "cutoff", "y", "Naive"])
+
+
 def test_distribute_cv_predictions(df):
     # Distribute cross-validation predictions.
     sf = StatsForecast(models=[Naive()], freq="D")
