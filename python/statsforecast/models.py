@@ -60,7 +60,6 @@ def _warn_distribution_mismatch(error_distribution, fitted_dist):
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from scipy.special import inv_boxcox
 
 from statsforecast.arima import (
     Arima,

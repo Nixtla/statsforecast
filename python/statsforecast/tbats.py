@@ -787,11 +787,9 @@ def tbats_model_generator(
             BoxCox_lambda = 0.5 * (bc_lower_bound + bc_upper_bound)
         BoxCox_lambda = float(np.clip(BoxCox_lambda, bc_lower_bound, bc_upper_bound))
         y_trans = boxcox(y, BoxCox_lambda)
-        sum_log_y = float(np.sum(np.log(y)))
     else:
         BoxCox_lambda = None
         y_trans = y
-        sum_log_y = 0.0
 
     p, q = findPQ(ar_coeffs, ma_coeffs)
 
