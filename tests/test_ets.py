@@ -297,6 +297,34 @@ def test_autoets_distribution():
     assert np.all(pred["lo-95"] < pred["hi-95"])
 
 
+@pytest.mark.parametrize("distribution", ["normal", "laplace", "t", "skew-normal", "ged"])
+def test_autoets_forward_keeps_distribution(distribution):
+    """forward() on the training data reproduces predict() for each distribution (#1345)."""
+    from statsforecast.models import AutoETS
+
+    y = np.asarray(ap, dtype=np.float64)
+    model = AutoETS(season_length=12, model="AAA", distribution=distribution).fit(y)
+    pred = model.predict(h=6, level=[80, 95])
+    fwd = model.forward(y=y, h=6, level=[80, 95])
+    assert pred.keys() == fwd.keys()
+    for key in pred:
+        np.testing.assert_allclose(fwd[key], pred[key])
+
+
+@pytest.mark.parametrize("distribution", ["laplace", "t", "skew-normal", "ged"])
+def test_autoets_simulate_with_y_uses_distribution(distribution):
+    """simulate(y=...) draws from the configured distribution, like fit(y).simulate() (#1345)."""
+    from statsforecast.models import AutoETS
+
+    y = np.asarray(ap, dtype=np.float64)
+    fitted = AutoETS(season_length=12, model="AAN", distribution=distribution).fit(y)
+    direct = AutoETS(season_length=12, model="AAN", distribution=distribution)
+    np.testing.assert_allclose(
+        direct.simulate(h=3, n_paths=4, y=y, seed=0),
+        fitted.simulate(h=3, n_paths=4, seed=0),
+    )
+
+
 @pytest.mark.parametrize(
     "parameter,value,index",
     [("alpha", 0.2, 0), ("beta", 0.01, 1), ("gamma", 0.05, 2)],
