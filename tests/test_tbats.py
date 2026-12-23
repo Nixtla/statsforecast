@@ -321,19 +321,43 @@ def test_nested_period_frequency_deduplication():
 
 def test_season_length_two():
     rng = np.random.default_rng(23)
-    y = np.array([10.0, 20.0] * 25) + rng.normal(0, 0.3, size=50)
-    pred = (
-        TBATS(
-            season_length=2,
+    y = np.tile([10.0, 20.0], 15) + rng.normal(0, 0.3, size=30)
+
+    # Box-Cox + period-2 must not explode the unobservable sine state or drift
+    mod_bc = TBATS(season_length=2, use_trend=False).fit(y)
+    assert mod_bc.model_["seed_states"][2] == 0.0
+    fc_bc = mod_bc.predict(120)["mean"]
+    np.testing.assert_allclose(fc_bc[:2], [10.0, 20.0], atol=1.5)
+    np.testing.assert_allclose(fc_bc[118:120], fc_bc[:2], rtol=0, atol=1e-10)
+
+    # Without Box-Cox/trend/ARMA: only alpha + gamma_1 (2 optim params) and l_0 + s_0 (2 seed states)
+    mod = TBATS(
+        season_length=2,
+        use_boxcox=False,
+        use_trend=False,
+        use_damped_trend=False,
+        use_arma_errors=False,
+    ).fit(y)
+    assert mod.model_["seed_states"][2] == 0.0
+    assert len(mod.model_["optim_params"]) == 2
+    sse = float(np.sum(mod.model_["errors"] ** 2))
+    implied_K = (mod.model_["aic"] - len(y) * np.log(sse)) / 2.0
+    assert implied_K == pytest.approx(4.0, abs=1e-6)
+
+
+def test_exact_linear_fit_not_penalized():
+    for y, expected in (
+        (np.arange(0.0, 12.0), np.arange(12.0, 18.0)),
+        (np.arange(10.0, 22.0), np.arange(22.0, 28.0)),
+    ):
+        mod = AutoTBATS(
+            season_length=1,
             use_boxcox=False,
-            use_trend=False,
             use_damped_trend=False,
             use_arma_errors=False,
-        )
-        .fit(y)
-        .predict(4)["mean"]
-    )
-    np.testing.assert_allclose(pred, [10.0, 20.0, 10.0, 20.0], atol=1.5)
+        ).fit(y)
+        assert mod.model_["description"]["use_trend"] is True
+        np.testing.assert_allclose(mod.predict(6)["mean"], expected, atol=1e-6)
 
 
 def test_constant_and_short_series():
@@ -352,6 +376,31 @@ def test_constant_and_short_series():
     ).fit(np.array([10.0, 12.0, 11.0, 13.0]))
     assert len(mod_short.model_["k_vector"]) == 0
     assert np.all(np.isfinite(mod_short.predict(3)["mean"]))
+
+    # Multi-period short series must respect a shared state budget and not saturate W_tilde
+    y_short_multi = 10.0 + np.random.default_rng(1).normal(size=8)
+    mod_multi = AutoTBATS(season_length=[7, 12], use_arma_errors=False).fit(y_short_multi)
+    assert len(mod_multi.model_["seed_states"]) <= len(y_short_multi) - 2
+    assert mod_multi.model_["sigma2"] > 1e-6
+    fc_multi = mod_multi.predict(6, level=[95])
+    assert np.all((fc_multi["mean"] > 5.0) & (fc_multi["mean"] < 15.0))
+
+
+def test_harmonic_selection_lazy_memory():
+    import tracemalloc
+
+    t = np.arange(4000, dtype=np.float64)
+    y = 100.0 + 10.0 * np.sin(2.0 * np.pi * t / 720.0) + np.random.default_rng(0).normal(
+        0, 0.5, size=4000
+    )
+    tracemalloc.start()
+    try:
+        _, k_vec, _ = _select_harmonics(y, np.array([720.0]))
+        _, peak_bytes = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert len(k_vec) == 1 and k_vec[0] >= 1
+    assert peak_bytes < 10 * 1024 * 1024
 
 
 def test_missing_values_and_cpp_empty_guard():

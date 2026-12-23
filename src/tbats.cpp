@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -669,6 +670,20 @@ std::tuple<VectorXd, double, int> optimizeTBATS(
   scratch.ma_buf.resize(q);
   scratch.unscaled.resize(d_opt);
 
+  // Component s needs gamma_two only when at least one harmonic has sin(omega) != 0
+  std::vector<uint8_t> has_gamma_two(n_seas, 0);
+  {
+    int h_off = 0;
+    for (int s = 0; s < n_seas; ++s) {
+      for (int j = 0; j < k_vector[s]; ++j) {
+        if (sin_table[h_off + j] != 0.0) {
+          has_gamma_two[s] = 1;
+        }
+      }
+      h_off += k_vector[s];
+    }
+  }
+
   auto eval_likelihood = [&](const VectorXd &params_scaled) -> double {
     // Unscale parameters
     scratch.unscaled.noalias() = params_scaled.cwiseProduct(scale);
@@ -701,8 +716,12 @@ std::tuple<VectorXd, double, int> optimizeTBATS(
       if (!std::isfinite(scratch.gamma_one[s])) return kPenalty;
     }
     for (int s = 0; s < n_seas; ++s) {
-      scratch.gamma_two[s] = u[idx++];
-      if (!std::isfinite(scratch.gamma_two[s])) return kPenalty;
+      if (has_gamma_two[s]) {
+        scratch.gamma_two[s] = u[idx++];
+        if (!std::isfinite(scratch.gamma_two[s])) return kPenalty;
+      } else {
+        scratch.gamma_two[s] = 0.0;
+      }
     }
     for (int j = 0; j < p; ++j) scratch.ar_buf[j] = u[idx++];
     for (int j = 0; j < q; ++j) scratch.ma_buf[j] = u[idx++];
@@ -750,9 +769,10 @@ std::tuple<VectorXd, double, int> optimizeTBATS(
       }
     }();
 
-    if (!std::isfinite(sse) || sse <= 0.0) return kPenalty;
+    if (!std::isfinite(sse) || sse < 0.0) return kPenalty;
 
-    double ll = static_cast<double>(n) * std::log(sse);
+    double ll = static_cast<double>(n) *
+                std::log(std::max(sse, std::numeric_limits<double>::min()));
     if (use_boxcox) {
       ll -= 2.0 * (lam - 1.0) * scratch.sum_log_y;
     }
@@ -865,6 +885,7 @@ RowMajorMatrixXd makeFMatrix(py::object phi_obj, int tau, double alpha,
                            : 2.0 * M_PI * (j + 1) / period;
       double ct = std::cos(t);
       double st = std::sin(t);
+      if (std::abs(st) < 1e-12) st = 0.0;
       int r = row_offset + pos + j;
       int rk = row_offset + pos + k + j;
       int c = seasonal_col_start + pos + j;

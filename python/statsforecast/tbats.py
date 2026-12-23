@@ -68,7 +68,9 @@ def _safe_inv_boxcox(z, lam):
     )
 
 
-def _find_harmonics_for_period(y, m, existing_norm_freqs=None):
+def _find_harmonics_for_period(
+    y, m, existing_norm_freqs=None, max_fourier_cols=None
+):
     """Select Fourier harmonic indices for period `m` via AIC, skipping colliding frequencies."""
     n = len(y)
     m = float(m)
@@ -83,18 +85,6 @@ def _find_harmonics_for_period(y, m, existing_norm_freqs=None):
         max_k = max(math.ceil(m / 2.0) - 1, 0)
 
     if max_k == 0:
-        return [], y
-
-    # Filter out individual harmonics whose normalized frequency j / m already exists
-    existing = existing_norm_freqs if existing_norm_freqs is not None else ()
-    candidates = []
-    for j in range(1, max_k + 1):
-        norm_freq = j / m
-        if any(abs(norm_freq - f_prev) < 1e-8 for f_prev in existing):
-            continue
-        candidates.append(j)
-
-    if len(candidates) == 0:
         return [], y
 
     m_int = max(int(math.floor(m)), 2)
@@ -125,78 +115,79 @@ def _find_harmonics_for_period(y, m, existing_norm_freqs=None):
     n_fit = len(z_fit)
     n_base = base_cols.shape[1]
 
-    # Guard against saturated / underdetermined OLS (need n_base + cols_fourier <= n_fit - 2)
+    # Guard against saturated / underdetermined OLS (respecting any cross-period budget)
     avail_cols = n_fit - n_base - 2
+    if max_fourier_cols is not None:
+        avail_cols = min(avail_cols, max_fourier_cols)
     if avail_cols <= 0:
         return [], y
 
-    # Precompute Fourier columns for all admissible candidate harmonics
+    existing = existing_norm_freqs if existing_norm_freqs is not None else ()
     fit_cols = [base_cols]
-    full_seasonal_cols = []
-    fit_col_ends = []
-    seasonal_col_ends = []
-    kept_candidates = []
+    kept_harmonics = []
     total_fourier_cols = 0
-
-    for j in candidates:
-        omega = 2.0 * np.pi * j / m
-        has_sin = abs(math.sin(omega)) > 1e-12
-        need_cols = 2 if has_sin else 1
-        if total_fourier_cols + need_cols > avail_cols:
-            break
-        cos_fit = np.cos(omega * t_fit)[:, None]
-        cos_full = np.cos(omega * t_full)[:, None]
-        fit_cols.append(cos_fit)
-        full_seasonal_cols.append(cos_full)
-        if has_sin:
-            sin_fit = np.sin(omega * t_fit)[:, None]
-            sin_full = np.sin(omega * t_full)[:, None]
-            fit_cols.append(sin_fit)
-            full_seasonal_cols.append(sin_full)
-        total_fourier_cols += need_cols
-        kept_candidates.append(j)
-        fit_col_ends.append(n_base + total_fourier_cols)
-        seasonal_col_ends.append(total_fourier_cols)
-
-    if len(kept_candidates) == 0:
-        return [], y
-
-    X_fit_all = np.hstack(fit_cols)
-    X_full_seasonal = np.hstack(full_seasonal_cols)
 
     aic = np.inf
     best_h = 0
     best_coef = None
     tol = 2
     without_improv = 0
+    tiny = float(np.finfo(np.float64).tiny)
 
-    for h in range(1, len(kept_candidates) + 1):
-        X = X_fit_all[:, : fit_col_ends[h - 1]]
+    # Lazily generate Fourier columns one harmonic at a time until early stopping or budget exhaustion
+    for j in range(1, max_k + 1):
+        norm_freq = j / m
+        if any(abs(norm_freq - f_prev) < 1e-8 for f_prev in existing):
+            continue
+        omega = 2.0 * np.pi * norm_freq
+        has_sin = abs(math.sin(omega)) > 1e-12
+        need_cols = 2 if has_sin else 1
+        if total_fourier_cols + need_cols > avail_cols:
+            break
+
+        fit_cols.append(np.cos(omega * t_fit)[:, None])
+        if has_sin:
+            fit_cols.append(np.sin(omega * t_fit)[:, None])
+        total_fourier_cols += need_cols
+        kept_harmonics.append((j, omega, has_sin))
+
+        X = np.hstack(fit_cols)
         coef, residuals = np.linalg.lstsq(X, z_fit, rcond=None)[:2]
         sse = (
             float(residuals[0])
             if residuals.size > 0
             else float(np.sum((z_fit - X @ coef) ** 2))
         )
-        if not np.isfinite(sse) or sse <= 0.0:
+        if not np.isfinite(sse) or sse < 0.0:
             break
-        new_aic = n_fit * np.log(sse / n_fit) + 2 * X.shape[1]
+        new_aic = n_fit * np.log(max(sse, tiny) / n_fit) + 2 * X.shape[1]
         if new_aic < aic:
             aic = new_aic
-            best_h = h
+            best_h = len(kept_harmonics)
             best_coef = coef
             without_improv = 0
+            if sse == 0.0:
+                break
         else:
             without_improv += 1
             if without_improv >= tol:
                 break
 
+    if len(kept_harmonics) == 0:
+        return [], y
     if best_h == 0:
-        return [kept_candidates[0]], y
+        return [kept_harmonics[0][0]], y
 
-    seasonal_end = seasonal_col_ends[best_h - 1]
-    seasonal_fit = X_full_seasonal[:, :seasonal_end] @ best_coef[n_base:]
-    return kept_candidates[:best_h], y - seasonal_fit
+    selected = kept_harmonics[:best_h]
+    seasonal_fit = np.zeros(n, dtype=np.float64)
+    c_idx = n_base
+    for _, omega, has_sin in selected:
+        seasonal_fit += best_coef[c_idx] * np.cos(omega * t_full)
+        c_idx += 1
+        if has_sin:
+            seasonal_fit += best_coef[c_idx] * np.sin(omega * t_full)
+            c_idx += 1
+    return [j for j, _, _ in selected], y - seasonal_fit
 
 
 def find_harmonics(y, m):
@@ -219,15 +210,23 @@ def _select_harmonics(y, seasonal_periods):
     harmonic_freqs = []
     existing_norm_freqs = []
     z = y.copy()
+    # Reserve 2 non-seasonal states (level + trend) and >= 2 residual df in W_tilde
+    remaining_states = len(y) - 4
 
     for period in seasonal_only:
-        harmonics, z = _find_harmonics_for_period(z, period, existing_norm_freqs)
+        if remaining_states <= 0:
+            break
+        harmonics, z = _find_harmonics_for_period(
+            z, period, existing_norm_freqs, max_fourier_cols=remaining_states
+        )
         if len(harmonics) > 0:
             active_periods.append(period)
             ks.append(len(harmonics))
             for j in harmonics:
+                omega = 2.0 * np.pi * j / period
                 existing_norm_freqs.append(j / period)
-                harmonic_freqs.append(2.0 * np.pi * j / period)
+                harmonic_freqs.append(omega)
+                remaining_states -= 2 if abs(math.sin(omega)) > 1e-12 else 1
 
     return (
         np.array(active_periods, dtype=np.float64),
@@ -424,6 +423,7 @@ def extract_params(
     seasonal_periods,
     p,
     q,
+    has_gamma_two=None,
 ):
     if use_boxcox:
         BoxCox_lambda = params[0]
@@ -446,8 +446,16 @@ def extract_params(
         phi = None
     n_seas = len(seasonal_periods)
     gamma_one_v = params[index : index + n_seas]
-    gamma_two_v = params[index + n_seas : index + 2 * n_seas]
-    index += 2 * n_seas
+    index += n_seas
+    if has_gamma_two is None:
+        gamma_two_v = params[index : index + n_seas]
+        index += n_seas
+    else:
+        gamma_two_v = np.zeros(n_seas, dtype=np.float64)
+        for s in range(n_seas):
+            if has_gamma_two[s]:
+                gamma_two_v[s] = params[index]
+                index += 1
     ar_coeffs = None
     ma_coeffs = None
     if use_arma_errors:  # if arma_errors = True, then p or q must be non-zero
@@ -720,8 +728,9 @@ def calcLikelihoodTBATS(
     _, e, _ = calcTBATSFaster(y_trans, w_transpose, g, F, x_cur)
 
     sse = float(np.sum(e * e))
-    if not np.isfinite(sse) or sse <= 0.0:
+    if not np.isfinite(sse) or sse < 0.0:
         return 1e20
+    sse = max(sse, float(np.finfo(np.float64).tiny))
 
     n = len(y_trans)
     if use_boxcox:
@@ -809,6 +818,13 @@ def tbats_model_generator(
     k_vec_i32 = np.ascontiguousarray(k_vector, dtype=np.int32)
     cos_table = np.ascontiguousarray(np.cos(harmonic_freqs), dtype=np.float64)
     sin_table = np.ascontiguousarray(np.sin(harmonic_freqs), dtype=np.float64)
+    sin_table = np.where(np.abs(sin_table) < 1e-12, 0.0, sin_table)
+    has_gamma_two = np.empty(len(k_vector), dtype=bool)
+    h_off = 0
+    for s, k in enumerate(k_vector):
+        k_int = int(k)
+        has_gamma_two[s] = bool(np.any(sin_table[h_off : h_off + k_int] != 0.0))
+        h_off += k_int
     y_arr = np.ascontiguousarray(y, dtype=np.float64)
     y_trans_arr = np.ascontiguousarray(y_trans, dtype=np.float64)
     beta_val = 0.0 if beta is None else float(beta)
@@ -888,8 +904,9 @@ def tbats_model_generator(
         scale.append(0.01)
     else:
         use_damped_trend = False
-    params = np.concatenate([params, gamma_one_v, gamma_two_v])
-    n_gamma = gamma_one_v.size + gamma_two_v.size
+    gamma_two_active = gamma_two_v[has_gamma_two]
+    params = np.concatenate([params, gamma_one_v, gamma_two_active])
+    n_gamma = gamma_one_v.size + gamma_two_active.size
     scale.extend(n_gamma * [1e-5])
     n_arma = 0
     if ar_coeffs is not None:
@@ -959,6 +976,7 @@ def tbats_model_generator(
         seasonal_periods,
         p,
         q,
+        has_gamma_two=has_gamma_two,
     )
 
     # Construct final state-space matrices once for forecasting / prediction intervals
@@ -1023,8 +1041,10 @@ def tbats_model_generator(
     # Log-likelihood returned by optimizer
     log_likelihood = float(log_likelihood)
 
-    # AIC: free optimized parameters + free initial states (excluding fixed-at-zero ARMA states)
-    kval = len(optim_params) + m1
+    # AIC: free optimized parameters + free initial states
+    # (excluding fixed-at-zero ARMA states and unobservable sine states)
+    n_nyquist = int(np.sum(sin_table == 0.0))
+    kval = len(optim_params) + (m1 - n_nyquist)
     # Boundary decrements only for parameters actually included in optim_params
     if use_boxcox and optim_BoxCox_lambda is not None and abs(optim_BoxCox_lambda - 1.0) < 1e-8:
         kval -= 1
