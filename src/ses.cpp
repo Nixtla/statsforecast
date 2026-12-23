@@ -50,14 +50,15 @@ std::tuple<double, VectorXd> ses_forecast(const Eigen::Ref<const VectorXd> &x,
 }
 
 double golden_section_ses(const Eigen::Ref<const VectorXd> &x,
-                          double lower = 0.1, double upper = 0.3) {
+                          double lower = 0.1, double upper = 0.3,
+                          double tol = 1e-12) {
   const double gr = (std::sqrt(5.0) + 1.0) / 2.0;
   double a = lower, b = upper;
   double c = b - (b - a) / gr;
   double d = a + (b - a) / gr;
   double fc = ses_sse(c, x);
   double fd = ses_sse(d, x);
-  while (std::abs(b - a) >= 1e-12) {
+  while (std::abs(b - a) >= tol) {
     if (fc < fd) {
       b = d;
       d = c;
@@ -220,6 +221,7 @@ void init(py::module_ &m) {
               py::call_guard<py::gil_scoped_release>());
   ses_mod.def("golden_section_ses", &golden_section_ses,
               py::arg("x"), py::arg("lower") = 0.1, py::arg("upper") = 0.3,
+              py::arg("tol") = 1e-12,
               py::call_guard<py::gil_scoped_release>());
   ses_mod.def("chunk_forecast", &chunk_forecast,
               py::call_guard<py::gil_scoped_release>());
