@@ -1,4 +1,6 @@
 import numpy as np
+import pytest
+from statsforecast.models import AutoTBATS
 from statsforecast.tbats import inv_boxcox, tbats_forecast, tbats_selection
 from statsforecast.utils import AirPassengers as ap
 
@@ -89,3 +91,35 @@ def test_tbats_selection_and_forecast():
     # Verify forecast has correct length and reasonable values
     assert len(forecast) == h
     assert np.all(forecast > 0)  # Air passengers should be positive
+
+
+def test_tbats_damped_trend_with_default_use_trend():
+    """AutoTBATS(use_damped_trend=True) should enable trend when use_trend is None."""
+    model = AutoTBATS(
+        season_length=12,
+        use_boxcox=False,
+        use_damped_trend=True,
+        use_arma_errors=False,
+    )
+    model.fit(ap)
+    assert model.model_["description"]["use_trend"] is True
+    assert model.model_["description"]["use_damped_trend"] is True
+
+    fcst = model.predict(h=12)
+    assert len(fcst["mean"]) == 12
+    assert np.all(np.isfinite(fcst["mean"]))
+
+
+def test_tbats_damped_trend_without_trend_raises():
+    """Explicitly disabling trend while requesting damped trend should still raise."""
+    with pytest.raises(ValueError, match="Can't use damped trend without trend"):
+        tbats_selection(
+            ap,
+            np.array([12]),
+            use_boxcox=False,
+            bc_lower_bound=0,
+            bc_upper_bound=1,
+            use_trend=False,
+            use_damped_trend=True,
+            use_arma_errors=False,
+        )
