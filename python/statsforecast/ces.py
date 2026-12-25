@@ -379,7 +379,8 @@ def _simulate_paths(model, errors):
     `errors` has shape (n_paths, h). Each simulated value is the one-step
     forecast from the current states plus its innovation, and the states are
     then updated with that value, as `cesupdate` in src/ces.cpp does. With
-    zero errors this reproduces `pegelsfcast_C`.
+    zero errors this reproduces `pegelsfcast_C`. Only the last `m` states are
+    kept, the furthest back that the recursion reads.
     """
     seasontype = model["seasontype"]
     m = 1 if seasontype == "N" else model["m"]
@@ -389,30 +390,27 @@ def _simulate_paths(model, errors):
     beta_0 = model["par"]["beta_0"]
     beta_1 = model["par"]["beta_1"]
     n_paths, h = errors.shape
-    last_states = model["states"][n : n + m]
-    states = np.empty((n_paths, m + h, last_states.shape[1]))
-    states[:, :m] = last_states
+    # row i % m holds the states of step i, so before the update at step j row
+    # j % m still has the states of step j - m
+    states = np.tile(model["states"][n : n + m], (n_paths, 1, 1))
     y_path = np.empty((n_paths, h))
     for j in range(h):
-        i = m + j
         e = errors[:, j]
-        prev = states[:, i - m] if seasontype == "S" else states[:, i - 1]
+        lagged = states[:, j % m].copy()
+        prev = lagged if seasontype == "S" else states[:, (j - 1) % m].copy()
         y_path[:, j] = prev[:, 0] + e
         if seasontype in ("P", "F"):
-            y_path[:, j] += states[:, i - m, 2]
-        states[:, i, 0] = (
-            prev[:, 0] - (1 - alpha_1) * prev[:, 1] + (alpha_0 - alpha_1) * e
-        )
-        states[:, i, 1] = (
-            prev[:, 0] + (1 - alpha_0) * prev[:, 1] + (alpha_0 + alpha_1) * e
-        )
+            y_path[:, j] += lagged[:, 2]
+        new = states[:, j % m]
+        new[:, 0] = prev[:, 0] - (1 - alpha_1) * prev[:, 1] + (alpha_0 - alpha_1) * e
+        new[:, 1] = prev[:, 0] + (1 - alpha_0) * prev[:, 1] + (alpha_0 + alpha_1) * e
         if seasontype == "P":
-            states[:, i, 2] = states[:, i - m, 2] + beta_0 * e
+            new[:, 2] = lagged[:, 2] + beta_0 * e
         elif seasontype == "F":
-            s2 = states[:, i - m, 2]
-            s3 = states[:, i - m, 3]
-            states[:, i, 2] = s2 - (1 - beta_1) * s3 + (beta_0 - beta_1) * e
-            states[:, i, 3] = s2 + (1 - beta_0) * s3 + (beta_0 + beta_1) * e
+            s2 = lagged[:, 2]
+            s3 = lagged[:, 3]
+            new[:, 2] = s2 - (1 - beta_1) * s3 + (beta_0 - beta_1) * e
+            new[:, 3] = s2 + (1 - beta_0) * s3 + (beta_0 + beta_1) * e
     return y_path
 
 
