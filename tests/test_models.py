@@ -733,6 +733,40 @@ class TestSeasonalES:
             np.array([461 - 54.0, 390 - 28.0, 432 - 27.0]),
         )
 
+    @pytest.mark.parametrize("n", [9, 10, 11])
+    @pytest.mark.parametrize(
+        "seasonal, simple",
+        [
+            (SeasonalExponentialSmoothing(3, 0.5), SimpleExponentialSmoothing(0.5)),
+            (
+                SeasonalExponentialSmoothingOptimized(3),
+                SimpleExponentialSmoothingOptimized(),
+            ),
+        ],
+    )
+    def test_seasonal_es_uses_full_history(self, n, seasonal, simple):
+        y = np.array([100, 12, 3, 0, 18, 5, 0, 15, 8, 0, 20], dtype=float)[:n]
+        m = seasonal.season_length
+        fitted = np.empty_like(y)
+        means = np.empty(m)
+        for phase in range(m):
+            result = simple.forecast(y[phase::m], h=1, fitted=True)
+            fitted[phase::m] = result["fitted"]
+            means[phase] = result["mean"][0]
+
+        # The next observation continues the cycle at time n.
+        expected = means[np.arange(n, n + 2 * m + 1) % m]
+        forecast = seasonal.forecast(y, h=m, fitted=True, level=[95])
+        np.testing.assert_allclose(forecast["fitted"], fitted)
+        np.testing.assert_allclose(forecast["mean"], expected[:m])
+        width = norm.ppf(0.975) * np.sqrt(np.mean((y[m:] - fitted[m:]) ** 2))
+        np.testing.assert_allclose(forecast["lo-95"], expected[:m] - width)
+        np.testing.assert_allclose(forecast["hi-95"], expected[:m] + width)
+
+        seasonal.fit(y)
+        np.testing.assert_allclose(seasonal.predict_in_sample()["fitted"], fitted)
+        np.testing.assert_allclose(seasonal.predict(h=len(expected))["mean"], expected)
+
     def test_alias_arg(self):
         # test alias argument
         assert (
