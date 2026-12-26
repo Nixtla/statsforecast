@@ -58,6 +58,38 @@ fcst = StatsForecast(
 fcsts_df = fcst.forecast(df=panel_df, h=4, fitted=True)
 ```
 
+### Check for missing timestamps
+
+StatsForecast uses `freq` to interpret observation spacing and generate future
+timestamps. A missing timestamp within a series is not inserted automatically.
+For example, a seasonal lag of 24 observations may no longer correspond to 24
+hours if hourly data has a gap.
+
+Use `fill_gaps` to expose missing timestamps before fitting or forecasting:
+
+```python
+import pandas as pd
+from utilsforecast.preprocessing import fill_gaps
+
+history = pd.DataFrame(
+    {
+        "unique_id": ["series_a", "series_a"],
+        "ds": pd.to_datetime(["2024-01-01 00:00", "2024-01-01 02:00"]),
+        "y": [10.0, 12.0],
+    }
+)
+regular = fill_gaps(history, freq="h", start="per_serie", end="per_serie")
+print(regular.loc[regular["y"].isna(), ["unique_id", "ds"]])
+#   unique_id                  ds
+# 1  series_a 2024-01-01 01:00:00
+```
+
+This leaves missing values as nulls. Decide how to handle them based on the
+model and the reason the observation is missing; do not assume a missing
+observation means zero. Use a frequency that matches the intended calendar so
+that planned closures are not mistaken for missing observations.
+
+
 ### Cross-Validation
 
 ```python
