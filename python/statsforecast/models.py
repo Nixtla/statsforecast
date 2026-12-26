@@ -2795,7 +2795,7 @@ def _seasonal_exponential_smoothing(
     fitted_vals = np.full_like(y, np.nan)
     alphas = np.empty(season_length, dtype=y.dtype)
     for i in range(season_length):
-        init_idx = i + n % season_length
+        init_idx = (n + i) % season_length
         season_vals[i], fitted_vals[init_idx::season_length] = _ses_forecast(
             y[init_idx::season_length], alpha
         )
@@ -3041,7 +3041,7 @@ def _seasonal_ses_optimized(
     fitted_vals = np.full_like(y, np.nan)
     alphas = np.empty(season_length, dtype=y.dtype)
     for i in range(season_length):
-        init_idx = i + n % season_length
+        init_idx = (n + i) % season_length
         season_vals[i], fitted_vals[init_idx::season_length], alpha_ = _optimized_ses_forecast(
             y[init_idx::season_length], (0.01, 0.99)
         )
