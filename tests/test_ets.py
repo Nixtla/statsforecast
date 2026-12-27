@@ -8,6 +8,7 @@ from statsforecast.ets import (
     etssimulate,
     forecast_ets,
     forward_ets,
+    initparam,
     simulate_ets,
     switch,
 )
@@ -516,3 +517,77 @@ def test_class3_variance_regression(model):
     _, args = fit_class3(model, False)
     var = _class3models(12, **args)
     np.testing.assert_allclose(var, expected_class3_var[model], rtol=1e-6)
+
+
+@pytest.mark.parametrize("bounds", ["usual", "both", "admissible"])
+def test_initparam_does_not_mutate_bounds(bounds):
+    lower = np.array([0.0001, 0.0001, 0.0001, 0.8])
+    upper = np.array([0.9999, 0.9999, 0.9999, 0.98])
+    lower_orig = lower.copy()
+    upper_orig = upper.copy()
+
+    par = initparam(
+        np.nan, np.nan, np.nan, np.nan, "A", "A", True, lower, upper, 52, bounds
+    )
+
+    np.testing.assert_array_equal(lower, lower_orig)
+    np.testing.assert_array_equal(upper, upper_orig)
+    assert par["beta"] <= par["alpha"]
+    assert par["gamma"] <= 1.0 - par["alpha"]
+
+
+def test_ets_f_preserves_optimizer_and_caller_bounds(monkeypatch):
+    import statsforecast.ets as ets_mod
+
+    recorded = []
+    orig_optimize = ets_mod.optimize_ets_target_fn
+
+    def spy_optimize(*args, **kwargs):
+        recorded.append(
+            (
+                kwargs["trendtype"],
+                kwargs["seasontype"],
+                kwargs["damped"],
+                kwargs["lowerb"].copy(),
+                kwargs["upperb"].copy(),
+            )
+        )
+        return orig_optimize(*args, **kwargs)
+
+    monkeypatch.setattr(ets_mod, "optimize_ets_target_fn", spy_optimize)
+
+    rng = np.random.default_rng(123)
+    y = 100.0 + np.cumsum(rng.normal(0.1, 1.0, 120))
+    lower = np.array([0.0001, 0.0001, 0.0001, 0.8])
+    upper = np.array([0.9999, 0.9999, 0.9999, 0.98])
+    lower_orig = lower.copy()
+    upper_orig = upper.copy()
+
+    ets_f(y, m=52, model="AAZ", damped=None, lower=lower, upper=upper)
+
+    np.testing.assert_array_equal(lower, lower_orig)
+    np.testing.assert_array_equal(upper, upper_orig)
+    assert len(recorded) == 4  # (AAN, AAA) x (damped True/False)
+    for trendtype, seasontype, damped, lowerb, upperb in recorded:
+        idx = [0]
+        if trendtype != "N":
+            idx.append(1)
+        if seasontype != "N":
+            idx.append(2)
+        if damped:
+            idx.append(3)
+        np.testing.assert_array_equal(lowerb[: len(idx)], lower_orig[idx])
+        np.testing.assert_array_equal(upperb[: len(idx)], upper_orig[idx])
+
+
+def test_ets_beta_not_capped_by_initial_alpha():
+    rng = np.random.default_rng(7)
+    t = np.arange(80, dtype=np.float64)
+    slope = np.cumsum(rng.normal(0.0, 2.0, size=80))
+    y = 1000.0 + np.cumsum(slope) + 2.0 * np.sin(2 * np.pi * t / 12.0)
+
+    mod = ets_f(y, m=12, model="AAA", damped=False)
+    alpha, beta = mod["par"][:2]
+    initial_alpha = 0.0001 + 0.2 * (0.9999 - 0.0001) / 12
+    assert beta > initial_alpha
+    assert beta <= alpha + 1e-12
