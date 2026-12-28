@@ -17,6 +17,14 @@ def test_valid_distributions_matches_utils():
     }
 
 
+@pytest.mark.parametrize("k, expected", [(5, 90.0), (6, np.inf), (7, np.inf)])
+def test_aicc_small_sample(k, expected):
+    aic, bic, aicc = D.aic_bic_aicc(neg2logL=20.0, np_eff=k, n=7)
+    assert aic == 20.0 + 2 * k
+    assert bic == pytest.approx(20.0 + np.log(7) * k)
+    assert aicc == expected
+
+
 def test_n_extra_params():
     assert D.distribution_n_extra_params("laplace") == 0
     assert D.distribution_n_extra_params("normal") == 0

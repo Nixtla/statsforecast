@@ -187,7 +187,7 @@ def aic_bic_aicc(neg2logL: float, np_eff: int, n: int):
     """Standard information criteria from -2*logLik and effective param count."""
     aic = neg2logL + 2 * np_eff
     bic = neg2logL + np.log(n) * np_eff
-    if n - np_eff - 1 != 0.0:
+    if n - np_eff - 1 > 0:
         aicc = aic + 2 * np_eff * (np_eff + 1) / (n - np_eff - 1)
     else:
         aicc = np.inf
