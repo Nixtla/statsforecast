@@ -808,7 +808,7 @@ def tbats_selection(
     use_arma_errors,
 ):
     # Check for banned parameter combinations
-    if not use_trend and use_damped_trend:
+    if use_trend is False and use_damped_trend:
         raise ValueError("Can't use damped trend without trend")
 
     # Sort seasonal periods
