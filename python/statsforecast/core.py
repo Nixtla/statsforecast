@@ -338,7 +338,9 @@ class GroupedArray(BaseGroupedArray):
                     else:
                         if should_fit:
                             try:
-                                fitted_models[i_model] = model.fit(y=y_train, X=X_train)
+                                fitted_models[i_model] = model.new().fit(
+                                    y=y_train, X=X_train
+                                )
                             except Exception as error:
                                 if fallback_model is None:
                                     raise error

@@ -20,6 +20,7 @@ from statsforecast.models import (
     _TS,
     ADIDA,
     IMAPA,
+    MSTL,
     TSB,
     AutoARIMA,
     AutoCES,
@@ -1406,6 +1407,37 @@ def test_prediction_intervals_only_apply_to_call(series):
     sf = StatsForecast(models=[model_with_own], freq="D")
     sf.forecast(df=series_subset, h=12, level=[80], prediction_intervals=intervals)
     assert model_with_own.prediction_intervals is own
+
+
+def test_mstl_uses_method_level_prediction_intervals():
+    intervals = ConformalIntervals(h=12)
+    kwargs = dict(df=ap_df, h=12, level=[80])
+    sf = StatsForecast(models=[MSTL(season_length=12)], freq="ME")
+    expected_sf = StatsForecast(
+        models=[MSTL(season_length=12, prediction_intervals=intervals)], freq="ME"
+    )
+
+    native = sf.forecast(**kwargs)
+    expected = expected_sf.forecast(**kwargs)
+    assert not np.allclose(native["MSTL-lo-80"], expected["MSTL-lo-80"])
+    pd.testing.assert_frame_equal(
+        sf.forecast(**kwargs, prediction_intervals=intervals), expected
+    )
+    pd.testing.assert_frame_equal(
+        sf.fit_predict(**kwargs, prediction_intervals=intervals), expected
+    )
+    sf.fit(df=ap_df, prediction_intervals=intervals)
+    pd.testing.assert_frame_equal(sf.predict(h=12, level=[80]), expected)
+    for refit in (True, False):
+        pd.testing.assert_frame_equal(
+            sf.cross_validation(
+                **kwargs, refit=refit, prediction_intervals=intervals
+            ),
+            expected_sf.cross_validation(**kwargs, refit=refit),
+        )
+
+    # and they aren't kept for the next calls
+    pd.testing.assert_frame_equal(sf.forecast(**kwargs), native)
 
 
 # fcst = StatsForecast(

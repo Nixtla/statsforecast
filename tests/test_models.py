@@ -1944,6 +1944,22 @@ class TestMSTL:
             test_forward=True,
         )
 
+    def test_mstl_intervals_not_shared_through_trend_forecaster(self):
+        # the default trend forecaster is shared by all of the MSTL models
+        native = MSTL(season_length=12).forecast(y=ap, h=12, level=[80])
+        intervals = ConformalIntervals(h=12)
+        conformal_model = MSTL(season_length=12, prediction_intervals=intervals)
+        conformal = conformal_model.forecast(y=ap, h=12, level=[80])
+        assert not np.allclose(conformal["lo-80"], native["lo-80"])
+        model = MSTL(season_length=12)
+        assert_dict_allclose(model.forecast(y=ap, h=12, level=[80]), native)
+        assert_dict_allclose(model.fit(y=ap).predict(h=12, level=[80]), native)
+
+        # same when the user provides it
+        trend_forecaster = ARIMA(order=(0, 1, 0))
+        MSTL(12, trend_forecaster=trend_forecaster, prediction_intervals=intervals)
+        assert trend_forecaster.prediction_intervals is None
+
     def test_mstl_more_than_six_seasonal_periods(self):
         # https://github.com/Nixtla/statsforecast/issues/1154
         # the default seasonal windows were hard-coded to 6 entries,

@@ -6093,11 +6093,17 @@ class MSTL(_TS):
         self.prediction_intervals = prediction_intervals
         self.alias = alias
 
-        if self.trend_forecaster.prediction_intervals is None and (
-            self.prediction_intervals is not None
-        ):
-            self.trend_forecaster.prediction_intervals = prediction_intervals
         self.stl_kwargs = dict() if stl_kwargs is None else stl_kwargs
+
+    def _get_trend_forecaster(self):
+        # The trend forecaster can be shared with other models (the default one
+        # always is), so the intervals are set on a copy. This is done on each
+        # call because `StatsForecast` sets `prediction_intervals` after the
+        # model was created when they are passed to one of its methods.
+        trend_forecaster = self.trend_forecaster.new()
+        if getattr(trend_forecaster, "prediction_intervals", None) is None:
+            trend_forecaster.prediction_intervals = self.prediction_intervals
+        return trend_forecaster
 
     def fit(
         self,
@@ -6122,7 +6128,7 @@ class MSTL(_TS):
             stl_kwargs=self.stl_kwargs,
         )
         x_sa = self.model_[["trend", "remainder"]].sum(axis=1).values
-        self.trend_forecaster = self.trend_forecaster.new().fit(y=x_sa, X=X)
+        self.trend_forecaster = self._get_trend_forecaster().fit(y=x_sa, X=X)
         self._store_cs(y=x_sa, X=X)
         return self
 
@@ -6206,14 +6212,15 @@ class MSTL(_TS):
             stl_kwargs=self.stl_kwargs,
         )
         x_sa = model_[["trend", "remainder"]].sum(axis=1).values
+        trend_forecaster = self._get_trend_forecaster()
         kwargs = {"y": x_sa, "h": h, "X": X, "X_future": X_future, "fitted": fitted}
-        if fitted or self.trend_forecaster.prediction_intervals is None:
+        if fitted or trend_forecaster.prediction_intervals is None:
             kwargs["level"] = level
-        res = self.trend_forecaster.forecast(**kwargs)
+        res = trend_forecaster.forecast(**kwargs)
         if level is not None:
             level = sorted(level)
-            if self.trend_forecaster.prediction_intervals is not None:
-                res = self.trend_forecaster._add_conformal_intervals(
+            if trend_forecaster.prediction_intervals is not None:
+                res = trend_forecaster._add_conformal_intervals(
                     fcst=res, y=x_sa, X=X, level=level
                 )
             elif f"lo-{level[0]}" not in res:
@@ -6260,14 +6267,15 @@ class MSTL(_TS):
             stl_kwargs=self.stl_kwargs,
         )
         x_sa = model_[["trend", "remainder"]].sum(axis=1).values
+        trend_forecaster = self._get_trend_forecaster()
         kwargs = {"y": x_sa, "h": h, "X": X, "X_future": X_future, "fitted": fitted}
-        if fitted or self.trend_forecaster.prediction_intervals is None:
+        if fitted or trend_forecaster.prediction_intervals is None:
             kwargs["level"] = level
-        res = self.trend_forecaster.forward(**kwargs)
+        res = trend_forecaster.forward(**kwargs)
         if level is not None:
             level = sorted(level)
-            if self.trend_forecaster.prediction_intervals is not None:
-                res = self.trend_forecaster._add_conformal_intervals(
+            if trend_forecaster.prediction_intervals is not None:
+                res = trend_forecaster._add_conformal_intervals(
                     fcst=res, y=x_sa, X=X, level=level
                 )
         # reseasonalize results
