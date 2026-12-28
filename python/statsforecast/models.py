@@ -3944,8 +3944,9 @@ class RandomWalkWithDrift(_TS):
         seed : int, optional
             Random seed for reproducibility.
         error_distribution : str, default='normal'
-            Distribution for error terms. Options: 'normal', 't', 'bootstrap',
-            'laplace', 'skew-normal', 'ged'.
+            Distribution for future innovations. Options: 'normal', 't', 'bootstrap',
+            'laplace', 'skew-normal', 'ged'. Drift estimation uncertainty is
+            modeled separately with one normal draw per path.
         error_params : dict, optional
             Distribution-specific parameters.
 
@@ -3963,27 +3964,25 @@ class RandomWalkWithDrift(_TS):
 
         rng = np.random.default_rng(seed)
 
-        sigma = self.model_["sigma"]
+        sigma = float(self.model_["sigma"])
         n = self.model_["n"]
         last_y = self.model_["last_y"]
         slope = self.model_["slope"]
         residuals = self.model_.get("residuals", None)
 
-        # Simulation: y_{T+h} = y_T + h*drift + sum_{i=1}^h e_i
-        # Where Var(e_i) = sigma^2 * (1 + 1/(n-1))
-        adj_sigma = sigma * np.sqrt(1 + 1 / (n - 1))
-
         errors = sample_errors(
             size=(n_paths, h),
-            sigma=adj_sigma,
+            sigma=sigma,
             distribution=error_distribution,
             params=error_params,
             residuals=residuals,
             rng=rng,
         )
-        # Cumulative sum of errors + trend
+        # A shared drift error contributes h**2 * sigma**2 / (n - 1)
+        # to the variance at horizon h, as in predict().
+        drift_error = rng.normal(0, sigma / np.sqrt(n - 1), size=(n_paths, 1))
         hrange = np.arange(1, h + 1)
-        trend = last_y + slope * hrange
+        trend = last_y + (slope + drift_error) * hrange
         return trend + np.cumsum(errors, axis=1)
 
     def predict_in_sample(self, level: Optional[List[int]] = None):

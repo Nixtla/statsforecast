@@ -1110,6 +1110,18 @@ class TestRandomWalkWithDrift:
         rwd.predict(12)
         rwd.predict(12, None, (80, 95))
 
+    def test_rwd_simulation_covariance(self):
+        y = np.array([1.0, 3.0, 2.0, 6.0, 4.0])
+        model = RandomWalkWithDrift().fit(y)
+        paths = model.simulate(h=8, n_paths=20_000, seed=42)
+
+        # Horizons i and j share min(i, j) innovations and the same drift.
+        steps = np.arange(1, 9)
+        expected = np.var(np.diff(y), ddof=1) * (
+            np.minimum.outer(steps, steps) + np.outer(steps, steps) / (len(y) - 1)
+        )
+        np.testing.assert_allclose(np.cov(paths, rowvar=False), expected, rtol=0.05)
+
     def test_rwd(self):
         rwd = RandomWalkWithDrift()
         assert_class(rwd, x=ap, h=12, level=[90, 80])
