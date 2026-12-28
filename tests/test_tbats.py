@@ -1,5 +1,11 @@
 import numpy as np
-from statsforecast.tbats import inv_boxcox, tbats_forecast, tbats_selection
+import pytest
+from statsforecast.tbats import (
+    find_harmonics,
+    inv_boxcox,
+    tbats_forecast,
+    tbats_selection,
+)
 from statsforecast.utils import AirPassengers as ap
 
 
@@ -89,3 +95,42 @@ def test_tbats_selection_and_forecast():
     # Verify forecast has correct length and reasonable values
     assert len(forecast) == h
     assert np.all(forecast > 0)  # Air passengers should be positive
+
+
+@pytest.mark.parametrize("pattern", [[5, 5, 5, -15], [4, 4, 4, 4, 4, -20]])
+def test_tbats_even_period_uses_last_harmonic(pattern):
+    """A pattern that needs all m / 2 harmonics of an even period is recovered."""
+    m = len(pattern)
+    n, h = 30 * m, 2 * m
+    expected = 50 + np.resize(pattern, n + h)
+    y = expected[:n] + np.random.default_rng(0).normal(size=n)
+
+    k, _ = find_harmonics(y, m)
+    assert k == m // 2
+
+    mod = tbats_selection(y, np.array([m]), False, 0, 1, False, False, False)
+    forecast = tbats_forecast(mod, h)["mean"]
+    np.testing.assert_allclose(forecast, expected[n:], atol=1.5)
+
+
+@pytest.mark.parametrize("n", [1, 2, 20])
+def test_find_harmonics_period_two(n):
+    """The only harmonic of a period of 2 is a single cosine term."""
+    y = 50 + np.resize([5.0, -5.0], n) + np.random.default_rng(0).normal(size=n)
+    k, z = find_harmonics(y, 2)
+    assert k == 1
+    assert z.shape == y.shape
+    assert np.isfinite(z).all()
+
+
+@pytest.mark.parametrize("y", [[60, 61, 59, 60.5], [101, 98, 105, 96]])
+def test_tbats_single_even_season_is_not_overfitted(y):
+    """The last harmonic isn't used when there's only one observed season."""
+    y = np.array(y, dtype=np.float64)
+    m = y.size
+    k, _ = find_harmonics(y, m)
+    assert k < m // 2
+
+    mod = tbats_selection(y, np.array([m]), None, 0, 1, None, None, False)
+    forecast = tbats_forecast(mod, m)["mean"]
+    np.testing.assert_allclose(forecast, y, atol=30)
