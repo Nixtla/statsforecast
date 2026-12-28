@@ -146,6 +146,8 @@ def initparam(
     m: int,
     bounds: str,
 ):
+    lower = np.array(lower, dtype=np.float64, copy=True)
+    upper = np.array(upper, dtype=np.float64, copy=True)
     if bounds == "admissible":
         lower[:3] = lower[:3] * 0
         upper[:3] = upper[:3] * 0 + 1e-3
