@@ -324,7 +324,9 @@ def test_fitted_sparse(model_factory):
     y2 = np.array([0, 0, 1, 0, 0, 7, 1, 0, 1], dtype=np.float64)
     y3 = np.array([0, 0, 1, 0, 0, 7, 1, 0, 0], dtype=np.float64)
     y4 = np.zeros(9, dtype=np.float64)
-    for y in [y1, y2, y3, y4]:
+    # Mean demand intervals of 2.5 and 3.5 round to 2 and 4 in IMAPA.
+    y5 = np.array([0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0], dtype=np.float64)
+    for y in [y1, y2, y3, y4, y5]:
         expected_fitted = np.hstack(
             [
                 model_factory().forecast(y=y[: i + 1], h=1)["mean"]

@@ -121,37 +121,33 @@ VectorXd imapa_fitted_vals(const Eigen::Ref<const VectorXd> &y) {
   Eigen::Index n = y.size();
   VectorXd fitted_vals(n);
   fitted_vals[0] = std::numeric_limits<double>::quiet_NaN();
+  Eigen::Index nonzero_count = 0;
+  Eigen::Index last_nonzero = 0;
   for (Eigen::Index i = 1; i < n; ++i) {
-    // count non-zero elements and compute mean interval in a single pass
-    int nonzero_count = 0;
-    double intervals_sum = 0.0;
-    Eigen::Index prev = 0;
-    for (Eigen::Index j = 0; j < i; ++j) {
-      if (y[j] != 0.0) {
-        ++nonzero_count;
-        intervals_sum += static_cast<double>(j + 1 - prev);
-        prev = j + 1;
-      }
+    if (y[i - 1] != 0.0) {
+      ++nonzero_count;
+      last_nonzero = i;
     }
     if (nonzero_count == 0) {
       fitted_vals[i] = 0.0;
       continue;
     }
-    double mean_interval = intervals_sum / nonzero_count;
-    Eigen::Index max_agg =
-        std::max(static_cast<Eigen::Index>(1),
-                 static_cast<Eigen::Index>(std::round(mean_interval)));
-    max_agg = std::min(max_agg, i);
-    // average over aggregation levels
+    // The intervals sum to the one-based position of the last demand.
+    // Match Python's round() in _imapa by rounding ties to the even level.
+    Eigen::Index max_agg = last_nonzero / nonzero_count;
+    const auto remainder = last_nonzero % nonzero_count;
+    const auto complement = nonzero_count - remainder;
+    if (remainder > complement ||
+        (remainder == complement && max_agg % 2 != 0)) {
+      ++max_agg;
+    }
     double forecast_sum = 0.0;
-    int count = 0;
     auto prefix = y.head(i);
     for (Eigen::Index agg_level = 1; agg_level <= max_agg; ++agg_level) {
       double fcst = chunk_forecast(prefix, agg_level);
       forecast_sum += fcst / static_cast<double>(agg_level);
-      ++count;
     }
-    fitted_vals[i] = forecast_sum / count;
+    fitted_vals[i] = forecast_sum / max_agg;
   }
   return fitted_vals;
 }
