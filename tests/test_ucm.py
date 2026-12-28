@@ -245,5 +245,50 @@ def test_statsforecast_integration():
     assert 'LocalLinearTrend' in forecast.columns
 
 
+def test_statsforecast_forecast_fitted_intervals():
+    """Fitted values can be retrieved after forecast(fitted=True, level=...)."""
+    import pandas as pd
+    from statsforecast import StatsForecast
+    from statsforecast.models import UCM, LocalLevel
+
+    np.random.seed(42)
+    n = 60
+    y = 50 + 0.3 * np.arange(n) + np.random.randn(n) * 2
+    df = pd.DataFrame({
+        'unique_id': ['series1'] * n,
+        'ds': pd.date_range('2020-01-01', periods=n, freq='MS'),
+        'y': y,
+    })
+    level = [80, 95]
+
+    res = UCM(level='local level').forecast(y=y, h=6, level=level, fitted=True)
+    for lv in level:
+        assert len(res[f'fitted-lo-{lv}']) == n
+        assert len(res[f'fitted-hi-{lv}']) == n
+        # the first one-step-ahead prediction is diffuse, skip it
+        assert np.all(res[f'fitted-lo-{lv}'][1:] < res['fitted'][1:])
+        assert np.all(res['fitted'][1:] < res[f'fitted-hi-{lv}'][1:])
+    assert np.all(res['fitted-lo-95'] <= res['fitted-lo-80'])
+    assert np.all(res['fitted-hi-95'] >= res['fitted-hi-80'])
+
+    sf = StatsForecast(models=[LocalLevel()], freq='MS', n_jobs=1)
+    sf.forecast(df=df, h=6, level=level, fitted=True)
+    fitted = sf.forecast_fitted_values()
+
+    assert len(fitted) == n
+    expected_cols = ['LocalLevel'] + [
+        f'LocalLevel-{side}-{lv}' for side in ('lo', 'hi') for lv in level
+    ]
+    assert set(expected_cols) <= set(fitted.columns)
+    np.testing.assert_allclose(fitted['LocalLevel'], res['fitted'])
+    for lv in level:
+        np.testing.assert_allclose(
+            fitted[f'LocalLevel-lo-{lv}'], res[f'fitted-lo-{lv}']
+        )
+        np.testing.assert_allclose(
+            fitted[f'LocalLevel-hi-{lv}'], res[f'fitted-hi-{lv}']
+        )
+
+
 if __name__ == '__main__':
     pytest.main([__file__, '-v'])

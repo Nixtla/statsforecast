@@ -28,7 +28,7 @@ def _calculate_sigma(residuals: np.ndarray, n: int) -> float:
 
 
 def _add_fitted_pi(
-        res: Dict[str, Any], results: Any, level: List[int]
+        res: Dict[str, Any], results: Any, level: List[int], prefix: str = ""
 ) -> Dict[str, Any]:
     """Add Kalman-filter-based prediction intervals to fitted values."""
     prediction = results.get_prediction(start=0, end=results.nobs - 1)
@@ -36,11 +36,11 @@ def _add_fitted_pi(
         alpha = 1 - lv / 100
         ci = prediction.conf_int(alpha=alpha)
         if hasattr(ci, "iloc"):
-            res[f"lo-{lv}"] = ci.iloc[:, 0].values
-            res[f"hi-{lv}"] = ci.iloc[:, 1].values
+            res[f"{prefix}lo-{lv}"] = ci.iloc[:, 0].values
+            res[f"{prefix}hi-{lv}"] = ci.iloc[:, 1].values
         else:
-            res[f"lo-{lv}"] = np.asarray(ci[:, 0])
-            res[f"hi-{lv}"] = np.asarray(ci[:, 1])
+            res[f"{prefix}lo-{lv}"] = np.asarray(ci[:, 0])
+            res[f"{prefix}hi-{lv}"] = np.asarray(ci[:, 1])
     return res
 
 
@@ -446,6 +446,10 @@ class UCM:
                 else:
                     result[f"lo-{lv}"] = np.asarray(ci[:, 0])
                     result[f"hi-{lv}"] = np.asarray(ci[:, 1])
+            if fitted:
+                result = _add_fitted_pi(
+                    res=result, results=res, level=level, prefix="fitted-"
+                )
 
         return result
 
