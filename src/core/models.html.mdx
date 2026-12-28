@@ -745,7 +745,7 @@ Default value for use_arma_errors is True since this enables the evaluation of m
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
-`season_length` | <code>int, float, or list of int/float</code> | Number of observations per unit of time (1 for non-seasonal, or >= 2 for seasonal periods). Ex: 24 for hourly data, or [24, 168] for daily and weekly seasonality. | *required*
+`seasonal_periods` | <code>int or list of int</code> | Number of observations per unit of time. Ex: 24 Hourly data. | *required*
 `use_boxcox` | <code>bool, default=None</code> | Whether or not to use a Box-Cox transformation. By default tries both. | <code>None</code>
 `bc_lower_bound` | <code>float, default=0.0</code> | Lower bound for the Box-Cox transformation. | <code>0.0</code>
 `bc_upper_bound` | <code>float, default=1.0</code> | Upper bound for the Box-Cox transformation. | <code>1.0</code>
@@ -3530,7 +3530,7 @@ The name TBATS is an acronym for the key features of the model: Trigonometric, B
 
 Name | Type | Description | Default
 ---- | ---- | ----------- | -------
-`season_length` | <code>[Union](#typing.Union)\[[int](#int), [float](#float), [List](#typing.List)\[[Union](#typing.Union)\[[int](#int), [float](#float)\]\]\]</code> | Number of observations per unit of time (1 for non-seasonal, or >= 2 for seasonal periods). Ex: 24 for hourly data. | *required*
+`season_length` | <code>[Union](#typing.Union)\[[int](#int), [List](#typing.List)\[[int](#int)\]\]</code> | Number of observations per unit of time. Ex: 24 Hourly data. | *required*
 `use_boxcox` | <code>[Optional](#typing.Optional)\[[bool](#bool)\]</code> | Whether or not to use a Box-Cox transformation. Default True. | <code>True</code>
 `bc_lower_bound` | <code>[float](#float)</code> | Lower bound for the Box-Cox transformation. Default 0.0. | <code>0.0</code>
 `bc_upper_bound` | <code>[float](#float)</code> | Upper bound for the Box-Cox transformation. Default 1.0. | <code>1.0</code>
