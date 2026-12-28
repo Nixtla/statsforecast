@@ -136,4 +136,124 @@ OptimResult NelderMead(Func F, const VectorXd &x, const VectorXd &lower,
   }
   return {simplex.row(best_idx), f_simplex(best_idx), i + 1, simplex};
 }
+
+// Unconstrained Nelder-Mead starting from a caller-provided initial simplex
+// (shape (n+1) x n) with SciPy-compatible xatol/fatol stopping criteria and
+// zero per-iteration heap allocations in the inner loop.
+template <typename Func, typename... Args>
+OptimResult NelderMeadSimplex(Func F, RowMajorMatrixXd simplex, int max_iter,
+                              double xatol, double fatol, double alpha,
+                              double gamma, double rho, double sigma,
+                              Args &&...args) {
+  const Eigen::Index n = simplex.cols();
+  const Eigen::Index n_verts = simplex.rows();
+  VectorXd f_simplex(n_verts);
+  VectorXd x_eval(n);
+  for (Eigen::Index v = 0; v < n_verts; ++v) {
+    x_eval = simplex.row(v).transpose();
+    f_simplex(v) = F(x_eval, std::forward<Args>(args)...);
+  }
+
+  Eigen::VectorX<Eigen::Index> order_f(n_verts);
+  VectorXd x_o(n);
+  VectorXd x_r(n);
+  VectorXd x_e(n);
+  VectorXd x_c(n);
+
+  int iter = 0;
+  Eigen::Index best_idx = 0;
+  for (iter = 0; iter < max_iter; ++iter) {
+    std::iota(order_f.begin(), order_f.end(), 0);
+    std::sort(order_f.begin(), order_f.end(),
+              [&f_simplex](Eigen::Index i1, Eigen::Index i2) {
+                return f_simplex(i1) < f_simplex(i2);
+              });
+    best_idx = order_f(0);
+    const Eigen::Index worst_idx = order_f(n);
+    const Eigen::Index second_worst_idx = order_f(n - 1);
+
+    // Stopping check matching SciPy's _minimize_neldermead (xatol & fatol)
+    double max_x_diff = 0.0;
+    double max_f_diff = 0.0;
+    const double f_best = f_simplex(best_idx);
+    for (Eigen::Index v = 0; v < n_verts; ++v) {
+      if (v == best_idx) continue;
+      double fd = std::abs(f_simplex(v) - f_best);
+      if (fd > max_f_diff) max_f_diff = fd;
+      double xd = (simplex.row(v) - simplex.row(best_idx)).cwiseAbs().maxCoeff();
+      if (xd > max_x_diff) max_x_diff = xd;
+    }
+    if (max_x_diff <= xatol && max_f_diff <= fatol) {
+      break;
+    }
+
+    // Centroid excluding worst vertex
+    x_o.setZero();
+    for (Eigen::Index v = 0; v < n_verts; ++v) {
+      if (v == worst_idx) continue;
+      x_o.noalias() += simplex.row(v).transpose();
+    }
+    x_o /= static_cast<double>(n);
+
+    // Reflection
+    x_r.noalias() = x_o + alpha * (x_o - simplex.row(worst_idx).transpose());
+    const double f_r = F(x_r, std::forward<Args>(args)...);
+    if (f_r < f_simplex(second_worst_idx) && f_r >= f_best) {
+      simplex.row(worst_idx) = x_r.transpose();
+      f_simplex(worst_idx) = f_r;
+      continue;
+    }
+
+    // Expansion
+    if (f_r < f_best) {
+      x_e.noalias() = x_o + gamma * (x_r - x_o);
+      const double f_e = F(x_e, std::forward<Args>(args)...);
+      if (f_e < f_r) {
+        simplex.row(worst_idx) = x_e.transpose();
+        f_simplex(worst_idx) = f_e;
+      } else {
+        simplex.row(worst_idx) = x_r.transpose();
+        f_simplex(worst_idx) = f_r;
+      }
+      continue;
+    }
+
+    // Contraction
+    if (f_r < f_simplex(worst_idx)) {
+      // Outside contraction
+      x_c.noalias() = x_o + rho * (x_r - x_o);
+      const double f_oc = F(x_c, std::forward<Args>(args)...);
+      if (f_oc <= f_r) {
+        simplex.row(worst_idx) = x_c.transpose();
+        f_simplex(worst_idx) = f_oc;
+        continue;
+      }
+    } else {
+      // Inside contraction
+      x_c.noalias() = x_o - rho * (x_o - simplex.row(worst_idx).transpose());
+      const double f_ic = F(x_c, std::forward<Args>(args)...);
+      if (f_ic < f_simplex(worst_idx)) {
+        simplex.row(worst_idx) = x_c.transpose();
+        f_simplex(worst_idx) = f_ic;
+        continue;
+      }
+    }
+
+    // Shrink toward best vertex
+    for (Eigen::Index v = 0; v < n_verts; ++v) {
+      if (v == best_idx) continue;
+      simplex.row(v) =
+          simplex.row(best_idx) + sigma * (simplex.row(v) - simplex.row(best_idx));
+      x_eval = simplex.row(v).transpose();
+      f_simplex(v) = F(x_eval, std::forward<Args>(args)...);
+    }
+  }
+
+  // Final best vertex lookup
+  best_idx = 0;
+  for (Eigen::Index v = 1; v < n_verts; ++v) {
+    if (f_simplex(v) < f_simplex(best_idx)) best_idx = v;
+  }
+  return {simplex.row(best_idx).transpose(), f_simplex(best_idx), iter, simplex};
+}
 } // namespace nm

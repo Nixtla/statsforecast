@@ -1,73 +1,246 @@
 __all__ = ['tbats_model', 'tbats_selection', 'tbats_forecast']
 
 
+import math
 import warnings
-from functools import partial
 from itertools import product
 
 import numpy as np
-import pandas as pd
 import scipy.linalg
 from coreforecast.scalers import boxcox, boxcox_lambda, inv_boxcox
 from numpy.polynomial.polynomial import Polynomial
-from scipy.optimize import minimize
 
 from ._lib import tbats as _tbats
 from .arima import auto_arima_f
 
 
-def find_harmonics(y, m):
-    # Compute a 2 x m moving average to estimate the trend
-    window_size = 2 * m
-    f_t = pd.Series(y).rolling(window=window_size, min_periods=1).mean().to_numpy()
-
-    # Obtain an approximation of seasonal component using z_t = y_t - f_t. If f_t=0, don't detrend series
-    z = y - f_t
-
-    # Approximate the seasonal component using trigonometric terms
-    t = np.arange(len(y))
-    if m % 2 == 0:
-        max_harmonics = int(m / 2)
+def _validate_season_length(seasonal_periods):
+    """Validate seasonal periods: allow 1 (non-seasonal) or >= 2; reject m < 1 and 1 < m < 2."""
+    if isinstance(seasonal_periods, bool):
+        raise ValueError(
+            f"Each season_length must be 1 (non-seasonal) or >= 2, got {seasonal_periods}."
+        )
+    if isinstance(seasonal_periods, (int, float, np.integer, np.floating)):
+        periods = [float(seasonal_periods)]
     else:
-        max_harmonics = int((m - 1) / 2)
+        periods = []
+        for m in seasonal_periods:
+            if isinstance(m, bool) or not isinstance(
+                m, (int, float, np.integer, np.floating)
+            ):
+                raise ValueError(
+                    f"Each season_length must be 1 (non-seasonal) or >= 2, got {m}."
+                )
+            periods.append(float(m))
 
-    max_harmonics = min(max_harmonics, len(y))
-    if max_harmonics == 0:
-        return 1, y
+    if len(periods) == 0:
+        raise ValueError("season_length must not be empty.")
 
-    # Create cosine and sine terms
-    fourier = np.empty((len(y), 2 * max_harmonics))
-    for i in range(max_harmonics):
-        fourier[:, 2 * i] = np.cos(2 * np.pi * (i + 1) * t / m)
-        fourier[:, 2 * i + 1] = np.sin(2 * np.pi * (i + 1) * t / m)
+    for m in periods:
+        if not np.isfinite(m) or m < 1.0 or (1.0 < m < 2.0):
+            raise ValueError(
+                f"Each season_length must be 1 (non-seasonal) or >= 2, got {m}."
+            )
+
+    return np.array(periods, dtype=np.float64)
+
+
+def _safe_inv_boxcox(z, lam):
+    """Back-transform Box-Cox values, clamping invalid lower bounds to 0 for 0 < lam < 1."""
+    z = np.asarray(z, dtype=np.float64)
+    if abs(lam) < 1e-12:
+        return np.exp(z)
+    if lam > 0.0:
+        if lam < 1.0:
+            inner = lam * z + 1.0
+            return np.where(
+                inner <= 0.0,
+                0.0,
+                np.power(np.maximum(inner, 0.0), 1.0 / lam),
+            )
+        return inv_boxcox(z, lam)
+    # lam < 0: valid domain is lam * z + 1 > 0
+    inner = lam * z + 1.0
+    return np.where(
+        inner <= 0.0,
+        np.inf,
+        np.power(np.maximum(inner, 1e-300), 1.0 / lam),
+    )
+
+
+def _find_harmonics_for_period(
+    y, m, existing_norm_freqs=None, max_fourier_cols=None
+):
+    """Select Fourier harmonic indices for period `m` via AIC, skipping colliding frequencies."""
+    n = len(y)
+    m = float(m)
+    if m < 2.0 or n < 4:
+        return [], y
+
+    # Enforce strictly < m / 2 for m > 2 so sin(pi * t) == 0 states are never created;
+    # for m == 2, allow the single alternating Nyquist harmonic cos(pi * t).
+    if m == 2.0:
+        max_k = 1
+    else:
+        max_k = max(math.ceil(m / 2.0) - 1, 0)
+
+    if max_k == 0:
+        return [], y
+
+    m_int = max(int(math.floor(m)), 2)
+    t_full = np.arange(n, dtype=np.float64)
+
+    # Detrend with exact centered 2 x floor(m) moving average on the valid interior when
+    # n > 2 * m_int; otherwise use global OLS with intercept + linear trend.
+    if n > 2 * m_int:
+        half = m_int // 2
+        if m_int % 2 == 0:
+            weights = np.ones(m_int + 1, dtype=np.float64)
+            weights[0] = 0.5
+            weights[-1] = 0.5
+            weights /= m_int
+        else:
+            weights = np.ones(m_int, dtype=np.float64) / m_int
+        f_int = np.convolve(y, weights, mode="valid")
+        sl = slice(half, n - half)
+        z_fit = y[sl] - f_int
+        t_fit = t_full[sl]
+        base_cols = np.ones((len(z_fit), 1), dtype=np.float64)
+    else:
+        z_fit = y
+        t_fit = t_full
+        t_centered = (t_fit - t_fit.mean()) / max(float(n), 1.0)
+        base_cols = np.column_stack([np.ones(n, dtype=np.float64), t_centered])
+
+    n_fit = len(z_fit)
+    n_base = base_cols.shape[1]
+
+    # Guard against saturated / underdetermined OLS (respecting any cross-period budget)
+    avail_cols = n_fit - n_base - 2
+    if max_fourier_cols is not None:
+        avail_cols = min(avail_cols, max_fourier_cols)
+    if avail_cols <= 0:
+        return [], y
+
+    existing = existing_norm_freqs if existing_norm_freqs is not None else ()
+    fit_cols = [base_cols]
+    kept_harmonics = []
+    total_fourier_cols = 0
 
     aic = np.inf
-    num_harmonics = 0
+    best_h = 0
+    best_coef = None
     tol = 2
     without_improv = 0
-    for h in range(1, max_harmonics + 1):
-        # Perform regression to estimate the coefficients
-        X = fourier[:, : 2 * h]
-        model, residuals = np.linalg.lstsq(X, z, rcond=None)[:2]
-        k = model.size
-        n = len(z)
-        new_aic = n * np.log(residuals / n) + 2 * k
+    tiny = float(np.finfo(np.float64).tiny)
 
-        if new_aic.size > 0 and new_aic < aic:
+    # Lazily generate Fourier columns one harmonic at a time until early stopping or budget exhaustion
+    for j in range(1, max_k + 1):
+        norm_freq = j / m
+        if any(abs(norm_freq - f_prev) < 1e-8 for f_prev in existing):
+            continue
+        omega = 2.0 * np.pi * norm_freq
+        has_sin = abs(math.sin(omega)) > 1e-12
+        need_cols = 2 if has_sin else 1
+        if total_fourier_cols + need_cols > avail_cols:
+            break
+
+        fit_cols.append(np.cos(omega * t_fit)[:, None])
+        if has_sin:
+            fit_cols.append(np.sin(omega * t_fit)[:, None])
+        total_fourier_cols += need_cols
+        kept_harmonics.append((j, omega, has_sin))
+
+        X = np.hstack(fit_cols)
+        coef, residuals = np.linalg.lstsq(X, z_fit, rcond=None)[:2]
+        sse = (
+            float(residuals[0])
+            if residuals.size > 0
+            else float(np.sum((z_fit - X @ coef) ** 2))
+        )
+        if not np.isfinite(sse) or sse < 0.0:
+            break
+        new_aic = n_fit * np.log(max(sse, tiny) / n_fit) + 2 * X.shape[1]
+        if new_aic < aic:
             aic = new_aic
-            num_harmonics = h
-            best_model = model
+            best_h = len(kept_harmonics)
+            best_coef = coef
             without_improv = 0
+            if sse == 0.0:
+                break
         else:
             without_improv += 1
             if without_improv >= tol:
                 break
 
-    if num_harmonics == 0:
-        num_harmonics = 1
-        best_model = np.zeros(2)
+    if len(kept_harmonics) == 0:
+        return [], y
+    if best_h == 0:
+        return [kept_harmonics[0][0]], y
 
-    return num_harmonics, y - X[:, : 2 * num_harmonics] @ best_model
+    selected = kept_harmonics[:best_h]
+    seasonal_fit = np.zeros(n, dtype=np.float64)
+    c_idx = n_base
+    for _, omega, has_sin in selected:
+        seasonal_fit += best_coef[c_idx] * np.cos(omega * t_full)
+        c_idx += 1
+        if has_sin:
+            seasonal_fit += best_coef[c_idx] * np.sin(omega * t_full)
+            c_idx += 1
+    return [j for j, _, _ in selected], y - seasonal_fit
+
+
+def find_harmonics(y, m):
+    harmonics, z_resid = _find_harmonics_for_period(y, m)
+    return len(harmonics), z_resid
+
+
+def _select_harmonics(y, seasonal_periods):
+    """Select harmonics for all seasonal periods >= 2 with per-harmonic frequency deduplication."""
+    seasonal_only = np.sort(np.unique([float(m) for m in seasonal_periods if m >= 2.0]))
+    if seasonal_only.size == 0:
+        return (
+            np.array([], dtype=np.float64),
+            np.array([], dtype=np.int64),
+            np.array([], dtype=np.float64),
+        )
+
+    active_periods = []
+    ks = []
+    harmonic_freqs = []
+    existing_norm_freqs = []
+    z = y.copy()
+    # Reserve 2 non-seasonal states (level + trend) and >= 2 residual df in W_tilde
+    remaining_states = len(y) - 4
+
+    for period in seasonal_only:
+        if remaining_states <= 0:
+            break
+        harmonics, z = _find_harmonics_for_period(
+            z, period, existing_norm_freqs, max_fourier_cols=remaining_states
+        )
+        if len(harmonics) > 0:
+            active_periods.append(period)
+            ks.append(len(harmonics))
+            for j in harmonics:
+                omega = 2.0 * np.pi * j / period
+                existing_norm_freqs.append(j / period)
+                harmonic_freqs.append(omega)
+                remaining_states -= 2 if abs(math.sin(omega)) > 1e-12 else 1
+
+    return (
+        np.array(active_periods, dtype=np.float64),
+        np.array(ks, dtype=np.int64),
+        np.array(harmonic_freqs, dtype=np.float64),
+    )
+
+
+def _default_harmonic_freqs(seasonal_periods, k_vector):
+    freqs = []
+    for period, k in zip(seasonal_periods, k_vector):
+        for j in range(int(k)):
+            freqs.append(2.0 * np.pi * (j + 1) / float(period))
+    return np.array(freqs, dtype=np.float64)
 
 
 def initial_parameters(k_vector, use_trend, use_damped_trend, ar_coeffs, ma_coeffs):
@@ -88,16 +261,16 @@ def initial_parameters(k_vector, use_trend, use_damped_trend, ar_coeffs, ma_coef
         phi = None
         use_damped_trend = False
 
-    gamma_one_v = np.zeros(len(k_vector))
-    gamma_two_v = np.zeros(len(k_vector))
-    s_vector = np.zeros(2 * np.sum(k_vector))
+    gamma_one_v = np.zeros(len(k_vector), dtype=np.float64)
+    gamma_two_v = np.zeros(len(k_vector), dtype=np.float64)
+    s_vector = np.zeros(2 * int(np.sum(k_vector)), dtype=np.float64)
 
     if ar_coeffs is not None:
-        d_vector = np.zeros(len(ar_coeffs))
+        d_vector = np.zeros(len(ar_coeffs), dtype=np.float64)
     else:
         d_vector = None
     if ma_coeffs is not None:
-        epsilon_vector = np.zeros(len(ma_coeffs))
+        epsilon_vector = np.zeros(len(ma_coeffs), dtype=np.float64)
     else:
         epsilon_vector = None
     return (
@@ -151,8 +324,9 @@ def makeTBATSWMatrix(phi, k_vector, ar_coeffs, ma_coeffs, tau):
 
     position = adj_phi
     for k in k_vector:
-        w_transpose[0, position + 1 : position + 1 + k] = 1
-        position += 2 * k
+        k_int = int(k)
+        w_transpose[0, position + 1 : position + 1 + k_int] = 1
+        position += 2 * k_int
 
     w_transpose[0, 0] = 1
 
@@ -172,21 +346,24 @@ def makeTBATSGMatrix(
     k_vector, alpha, adj_beta, beta, gamma_one_v, gamma_two_v, p, q, tau
 ):
     # g = (alpha, beta, gamma_bold, 1, 0_{p-1}, 1, 0_{q-1})
-    g = np.zeros((1 + adj_beta + 2 * np.sum(k_vector) + p + q, 1))
+    sum_k = int(np.sum(k_vector))
+    g = np.zeros((1 + adj_beta + 2 * sum_k + p + q, 1))
 
     g[0, 0] = alpha
 
     if beta is not None:
         g[1, 0] = beta
 
-    gamma_bold = np.ones((1, 2 * np.sum(k_vector)))
+    gamma_bold = np.ones((1, 2 * sum_k))
     endPos = 0
     for k, gamma_one, gamma_two in zip(k_vector, gamma_one_v, gamma_two_v):
-        gamma_bold[0, endPos : endPos + k] = gamma_one
-        gamma_bold[0, endPos + k : endPos + 2 * k] = gamma_two
-        endPos += 2 * k
+        k_int = int(k)
+        gamma_bold[0, endPos : endPos + k_int] = gamma_one
+        gamma_bold[0, endPos + k_int : endPos + 2 * k_int] = gamma_two
+        endPos += 2 * k_int
 
-    g[1 + adj_beta : 1 + adj_beta + gamma_bold.shape[1], 0] = gamma_bold
+    if gamma_bold.shape[1] > 0:
+        g[1 + adj_beta : 1 + adj_beta + gamma_bold.shape[1], 0] = gamma_bold.ravel()
 
     if p != 0:
         g[1 + adj_beta + tau, 0] = 1
@@ -197,13 +374,33 @@ def makeTBATSGMatrix(
 
 
 def makeTBATSFMatrix(
-    phi, tau, alpha, beta, ar_coeffs, ma_coeffs, gamma_bold, seasonal_periods, k_vector
+    phi,
+    tau,
+    alpha,
+    beta,
+    ar_coeffs,
+    ma_coeffs,
+    gamma_bold,
+    seasonal_periods,
+    k_vector,
+    harmonic_freqs=None,
 ):
+    freqs_arg = (
+        None
+        if harmonic_freqs is None
+        else np.asarray(harmonic_freqs, dtype=np.float64)
+    )
     return _tbats.makeFMatrix(
-        phi, tau, alpha, beta, ar_coeffs, ma_coeffs,
+        phi,
+        int(tau),
+        alpha,
+        beta,
+        ar_coeffs,
+        ma_coeffs,
         np.asarray(gamma_bold, dtype=np.float64),
         np.asarray(seasonal_periods, dtype=np.float64),
         np.asarray(k_vector, dtype=np.float64),
+        freqs_arg,
     )
 
 
@@ -226,6 +423,7 @@ def extract_params(
     seasonal_periods,
     p,
     q,
+    has_gamma_two=None,
 ):
     if use_boxcox:
         BoxCox_lambda = params[0]
@@ -246,11 +444,18 @@ def extract_params(
     else:
         beta = None
         phi = None
-    gamma_one_v = params[index : index + len(seasonal_periods)]
-    gamma_two_v = params[
-        index + len(seasonal_periods) : index + 2 * len(seasonal_periods)
-    ]
-    index += 2 * len(seasonal_periods)
+    n_seas = len(seasonal_periods)
+    gamma_one_v = params[index : index + n_seas]
+    index += n_seas
+    if has_gamma_two is None:
+        gamma_two_v = params[index : index + n_seas]
+        index += n_seas
+    else:
+        gamma_two_v = np.zeros(n_seas, dtype=np.float64)
+        for s in range(n_seas):
+            if has_gamma_two[s]:
+                gamma_two_v[s] = params[index]
+                index += 1
     ar_coeffs = None
     ma_coeffs = None
     if use_arma_errors:  # if arma_errors = True, then p or q must be non-zero
@@ -304,11 +509,13 @@ def updateTBATSGMatrix(g, gamma_bold, alpha, beta, k_vector, gamma_one_v, gamma_
 
     endPos = 0
     for k, gamma_one, gamma_two in zip(k_vector, gamma_one_v, gamma_two_v):
-        gamma_bold[0, endPos : endPos + k] = gamma_one
-        gamma_bold[0, endPos + k : endPos + 2 * k] = gamma_two
-        endPos += 2 * k
+        k_int = int(k)
+        gamma_bold[0, endPos : endPos + k_int] = gamma_one
+        gamma_bold[0, endPos + k_int : endPos + 2 * k_int] = gamma_two
+        endPos += 2 * k_int
 
-    g[(adjBeta + 1) : (adjBeta + gamma_bold.shape[1] + 1), 0] = gamma_bold.ravel()
+    if gamma_bold.shape[1] > 0:
+        g[(adjBeta + 1) : (adjBeta + gamma_bold.shape[1] + 1), 0] = gamma_bold.ravel()
 
     return g
 
@@ -392,6 +599,65 @@ def checkAdmissibility(
     return np.all(abs(D_eigen_values) < 1 + 1e-2)
 
 
+def _compute_boxcox_seed_state_matrix(W_tilde, w_0, g_0, D_11):
+    """Precompute linear operator M_0 (m1 x n) such that M_0 @ y_trans == lstsq(W_tilde, e_0(y_trans)).
+
+    Avoids the mathematically invalid elementwise inv_boxcox/boxcox transform on additive
+    (possibly negative) slope and seasonal seed states when Box-Cox lambda varies.
+    """
+    n, m1 = W_tilde.shape
+    P0 = np.linalg.pinv(W_tilde)  # m1 x n
+    U = P0.T  # n x m1
+    V = np.empty_like(U)
+    adj = np.zeros((m1, m1), dtype=np.float64)
+    DT = D_11.T
+    for t in range(n - 1, -1, -1):
+        V[t] = U[t] + g_0 @ adj
+        adj = DT @ adj - np.outer(w_0, U[t])
+    return V.T  # m1 x n
+
+
+def _build_initial_simplex(
+    params_scaled,
+    scale,
+    use_boxcox,
+    BoxCox_lambda,
+    bc_lower_bound,
+    bc_upper_bound,
+    use_trend,
+    use_damped_trend,
+    n_gamma,
+    n_arma,
+):
+    """Build an explicit initial Nelder-Mead simplex with well-scaled admissible perturbations.
+
+    Avoids SciPy's default zdelt=0.00025 collapse on zero-initialized gamma/ARMA parameters
+    (which otherwise steps gamma by 2.5e-9 when scale=1e-5).
+    """
+    steps_unscaled = []
+    if use_boxcox:
+        bc_step = 0.05
+        if BoxCox_lambda + bc_step > bc_upper_bound:
+            if BoxCox_lambda - bc_step >= bc_lower_bound:
+                bc_step = -0.05
+            elif bc_upper_bound > bc_lower_bound:
+                bc_step = 0.5 * (bc_upper_bound - bc_lower_bound)
+        steps_unscaled.append(bc_step)
+    steps_unscaled.append(0.05)  # alpha
+    if use_trend:
+        steps_unscaled.append(0.02)  # beta
+        if use_damped_trend:
+            steps_unscaled.append(-0.05)  # phi starts at 0.999 <= 1.0
+    steps_unscaled.extend([0.001] * n_gamma)
+    steps_unscaled.extend([0.05] * n_arma)
+
+    d_opt = len(params_scaled)
+    simplex = np.tile(params_scaled, (d_opt + 1, 1))
+    for i in range(d_opt):
+        simplex[i + 1, i] = params_scaled[i] + steps_unscaled[i] / scale[i]
+    return simplex
+
+
 def calcLikelihoodTBATS(
     params,
     use_boxcox,
@@ -408,7 +674,8 @@ def calcLikelihoodTBATS(
     g,
     gamma_bold,
     x_nought,
-    x_nought_untransformed,
+    seed_state_matrix,
+    sum_log_y,
     bc_lower_bound,
     bc_upper_bound,
     p,
@@ -428,6 +695,13 @@ def calcLikelihoodTBATS(
         )
     )
 
+    if use_boxcox and (
+        not np.isfinite(BoxCox_lambda)
+        or BoxCox_lambda < bc_lower_bound
+        or BoxCox_lambda > bc_upper_bound
+    ):
+        return 1e20
+
     w_transpose = updateTBATSWMatrix(w_transpose, phi, tau, ar_coeffs, ma_coeffs, p, q)
     g = updateTBATSGMatrix(
         g, gamma_bold, alpha, beta, k_vector, gamma_one_v, gamma_two_v
@@ -436,27 +710,38 @@ def calcLikelihoodTBATS(
         F, phi, alpha, beta, gamma_bold, ar_coeffs, ma_coeffs, p, q, tau
     )
 
+    # Check admissibility before Box-Cox transform and filtering
+    D = F - np.dot(g, w_transpose)
+    if not checkAdmissibility(
+        BoxCox_lambda, bc_lower_bound, bc_upper_bound, phi, ar_coeffs, ma_coeffs, D
+    ):
+        return 1e20
+
     if use_boxcox:
-        x_nought = boxcox(x_nought_untransformed, BoxCox_lambda)
         y_trans = boxcox(y, BoxCox_lambda)
-    _, e, _ = calcTBATSFaster(y_trans, w_transpose, g, F, x_nought)
+        m1 = seed_state_matrix.shape[0]
+        x_cur = np.zeros_like(x_nought)
+        x_cur[:m1] = seed_state_matrix @ y_trans
+    else:
+        x_cur = x_nought
+
+    _, e, _ = calcTBATSFaster(y_trans, w_transpose, g, F, x_cur)
+
+    sse = float(np.sum(e * e))
+    if not np.isfinite(sse) or sse < 0.0:
+        return 1e20
+    sse = max(sse, float(np.finfo(np.float64).tiny))
 
     n = len(y_trans)
     if use_boxcox:
-        log_likelihood = n * np.log(np.nansum(e**2)) - 2 * (
-            BoxCox_lambda - 1
-        ) * np.nansum(np.log(y))
+        log_likelihood = n * np.log(sse) - 2.0 * (BoxCox_lambda - 1.0) * sum_log_y
     else:
-        log_likelihood = n * np.log(np.nansum(e**2))
+        log_likelihood = n * np.log(sse)
 
-    D = F - np.dot(g, w_transpose)
+    if not np.isfinite(log_likelihood):
+        return 1e20
 
-    if checkAdmissibility(
-        BoxCox_lambda, bc_lower_bound, bc_upper_bound, phi, ar_coeffs, ma_coeffs, D
-    ):
-        return log_likelihood
-    else:
-        return 10**20
+    return log_likelihood
 
 
 def tbats_model_generator(
@@ -471,16 +756,36 @@ def tbats_model_generator(
     use_arma_errors,
     ar_coeffs,
     ma_coeffs,
+    harmonic_freqs=None,
 ):
+    seasonal_periods = np.asarray(seasonal_periods, dtype=np.float64)
+    k_vector = np.asarray(k_vector, dtype=np.int64)
+    if harmonic_freqs is None:
+        harmonic_freqs = _default_harmonic_freqs(seasonal_periods, k_vector)
+    else:
+        harmonic_freqs = np.asarray(harmonic_freqs, dtype=np.float64)
+
     # Initial Box-Cox transformation (if required)
     if use_boxcox:
+        if np.any(y <= 0):
+            raise ValueError(
+                "Box-Cox transformation requires strictly positive data."
+            )
+        guerrero_season = (
+            max(int(round(float(np.max(seasonal_periods)))), 1)
+            if seasonal_periods.size > 0
+            else 1
+        )
         BoxCox_lambda = boxcox_lambda(
             y,
             method="guerrero",
-            season_length=max(seasonal_periods),
+            season_length=guerrero_season,
             lower=bc_lower_bound,
             upper=bc_upper_bound,
         )
+        if not np.isfinite(BoxCox_lambda):
+            BoxCox_lambda = 0.5 * (bc_lower_bound + bc_upper_bound)
+        BoxCox_lambda = float(np.clip(BoxCox_lambda, bc_lower_bound, bc_upper_bound))
         y_trans = boxcox(y, BoxCox_lambda)
     else:
         BoxCox_lambda = None
@@ -505,61 +810,79 @@ def tbats_model_generator(
     # seed states
     x_nought = makeXMatrix(b, s_vector, d_vector, epsilon_vector)
 
-    # tau
-    tau = 2 * np.sum(k_vector)
+    # tau and precomputed cos/sin tables
+    tau = 2 * int(np.sum(k_vector))
+    m1 = 1 + adj_beta + tau
+    k_vec_i32 = np.ascontiguousarray(k_vector, dtype=np.int32)
+    cos_table = np.ascontiguousarray(np.cos(harmonic_freqs), dtype=np.float64)
+    sin_table = np.ascontiguousarray(np.sin(harmonic_freqs), dtype=np.float64)
+    sin_table = np.where(np.abs(sin_table) < 1e-12, 0.0, sin_table)
+    has_gamma_two = np.empty(len(k_vector), dtype=bool)
+    h_off = 0
+    for s, k in enumerate(k_vector):
+        k_int = int(k)
+        has_gamma_two[s] = bool(np.any(sin_table[h_off : h_off + k_int] != 0.0))
+        h_off += k_int
+    y_arr = np.ascontiguousarray(y, dtype=np.float64)
+    y_trans_arr = np.ascontiguousarray(y_trans, dtype=np.float64)
+    beta_val = 0.0 if beta is None else float(beta)
+    phi_val = 1.0 if phi is None else float(phi)
+    ar_init = np.zeros(p, dtype=np.float64)
+    ma_init = np.zeros(q, dtype=np.float64)
 
-    # Create w_transpose, g, and F matrices
-    w_transpose = makeTBATSWMatrix(phi, k_vector, ar_coeffs, ma_coeffs, tau)
-    g, gamma_bold = makeTBATSGMatrix(
-        k_vector, alpha, adj_beta, beta, gamma_one_v, gamma_two_v, p, q, tau
+    # Find seed states via sparse filter + sparse W_tilde + SVD OLS
+    _, e, _ = _tbats.calcSparseFilter(
+        y_trans_arr,
+        bool(use_trend),
+        float(alpha),
+        beta_val,
+        phi_val,
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        gamma_one_v,
+        gamma_two_v,
+        ar_init,
+        ma_init,
+        x_nought,
     )
-    F = makeTBATSFMatrix(
-        phi,
-        tau,
-        alpha,
-        beta,
-        ar_coeffs,
-        ma_coeffs,
-        gamma_bold,
-        seasonal_periods,
-        k_vector,
+
+    w_tilda_transpose = _tbats.computeWTilde(
+        y_arr.shape[0],
+        bool(use_trend),
+        float(alpha),
+        beta_val,
+        phi_val,
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        gamma_one_v,
+        gamma_two_v,
     )
-    D = F - np.dot(g, w_transpose)
 
-    # Find seed states
-    _, e, x = calcTBATSFaster(y_trans, w_transpose, g, F, x_nought)
+    x_nought = np.linalg.lstsq(w_tilda_transpose, e.ravel(), rcond=None)[0]
 
-    w_tilda_transpose = np.zeros((y.shape[0], w_transpose.shape[1]))
-    w_tilda_transpose[0, :] = w_transpose
-
-    for k in range(1, w_tilda_transpose.shape[0]):
-        w_tilda_transpose[k, :] = np.dot(w_tilda_transpose[k - 1, :], D)
-
-    if p != 0 or q != 0:
-        end_cut = w_tilda_transpose.shape[1]
-        start_cut = end_cut - (p + q)
-        new_cols = np.arange(0, start_cut, 1)
-        w_tilda_transpose = w_tilda_transpose[:, new_cols]
-
-    condition_number = np.linalg.cond(w_tilda_transpose)
-    if np.isinf(condition_number):
-        mu = np.mean(w_tilda_transpose, axis=0)
-        sigma = np.std(w_tilda_transpose, axis=0)
-        w_tilda_transpose_scaled = (w_tilda_transpose - mu) / sigma
-        model = np.linalg.lstsq(
-            w_tilda_transpose_scaled, e.reshape((e.shape[1], 1)), rcond=None
+    if use_boxcox:
+        P0 = np.ascontiguousarray(np.linalg.pinv(w_tilda_transpose), dtype=np.float64)
+        seed_state_matrix = _tbats.computeBoxCoxSeedMatrix(
+            P0,
+            bool(use_trend),
+            float(alpha),
+            beta_val,
+            phi_val,
+            k_vec_i32,
+            cos_table,
+            sin_table,
+            gamma_one_v,
+            gamma_two_v,
         )
-        x_nought_scaled = model[0].ravel()
-        x_nought = x_nought_scaled * sigma + mu
     else:
-        model = np.linalg.lstsq(
-            w_tilda_transpose, e.reshape((e.shape[1], 1)), rcond=None
-        )
-        x_nought = model[0].ravel()
+        seed_state_matrix = np.empty((0, 0), dtype=np.float64)
 
     if (p != 0) or (q != 0):
-        arma_seed_states = np.zeros((p + q,))
+        arma_seed_states = np.zeros((p + q,), dtype=np.float64)
         x_nought = np.concatenate((x_nought, arma_seed_states))
+    x_nought = np.ascontiguousarray(x_nought, dtype=np.float64)
 
     # Optimization
     # Create vector with parameters
@@ -579,53 +902,59 @@ def tbats_model_generator(
         scale.append(0.01)
     else:
         use_damped_trend = False
-    params = np.concatenate([params, gamma_one_v, gamma_two_v])
-    scale.extend((gamma_one_v.size + gamma_two_v.size) * [1e-5])
+    gamma_two_active = gamma_two_v[has_gamma_two]
+    params = np.concatenate([params, gamma_one_v, gamma_two_active])
+    n_gamma = gamma_one_v.size + gamma_two_active.size
+    scale.extend(n_gamma * [1e-5])
+    n_arma = 0
     if ar_coeffs is not None:
         params = np.concatenate([params, ar_coeffs])
         scale.extend(ar_coeffs.size * [0.1])
+        n_arma += ar_coeffs.size
     if ma_coeffs is not None:
         params = np.concatenate([params, ma_coeffs])
         scale.extend(ma_coeffs.size * [0.1])
-    if use_boxcox:
-        x_nought_untransformed = inv_boxcox(x_nought, BoxCox_lambda)
-    else:
-        x_nought_untransformed = x_nought
-    scale = np.array(scale)
-    params = params / scale
+        n_arma += ma_coeffs.size
 
-    objective_fn = partial(
-        calcLikelihoodTBATS,
-        use_boxcox=use_boxcox,
-        use_trend=use_trend,
-        use_damped_trend=use_damped_trend,
-        use_arma_errors=use_arma_errors,
-        y=y,
-        y_trans=y_trans,
-        seasonal_periods=seasonal_periods,
-        k_vector=k_vector,
-        tau=tau,
-        w_transpose=w_transpose,
-        F=F,
-        g=g,
-        gamma_bold=gamma_bold,
-        x_nought=x_nought,
-        x_nought_untransformed=x_nought_untransformed,
-        bc_lower_bound=bc_lower_bound,
-        bc_upper_bound=bc_upper_bound,
-        p=p,
-        q=q,
-        scale=scale,
+    scale = np.ascontiguousarray(scale, dtype=np.float64)
+    params_scaled = params / scale
+    initial_simplex = np.ascontiguousarray(
+        _build_initial_simplex(
+            params_scaled,
+            scale,
+            use_boxcox,
+            BoxCox_lambda,
+            bc_lower_bound,
+            bc_upper_bound,
+            use_trend,
+            use_damped_trend,
+            n_gamma,
+            n_arma,
+        ),
+        dtype=np.float64,
     )
 
-    # Solve optimization problem
-    res = minimize(
-        objective_fn,
-        params,
-        method="Nelder-Mead",
-        options={"maxiter": 100 * params.size**2},
+    # Solve optimization problem in C++ 
+    optim_params, log_likelihood, _ = _tbats.optimize(
+        y_arr,
+        y_trans_arr,
+        initial_simplex,
+        scale,
+        bool(use_boxcox),
+        float(bc_lower_bound),
+        float(bc_upper_bound),
+        bool(use_trend),
+        bool(use_damped_trend),
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        int(p),
+        int(q),
+        x_nought,
+        seed_state_matrix,
+        int(100 * params_scaled.size**2),
     )
-    optim_params = res.x * scale
+    optim_params = np.asarray(optim_params, dtype=np.float64)
 
     (
         optim_BoxCox_lambda,
@@ -645,55 +974,82 @@ def tbats_model_generator(
         seasonal_periods,
         p,
         q,
+        has_gamma_two=has_gamma_two,
     )
 
-    w_transpose = updateTBATSWMatrix(
-        w_transpose, optim_phi, tau, optim_ar_coeffs, optim_ma_coeffs, p, q
+    # Construct final state-space matrices once for forecasting / prediction intervals
+    w_transpose = makeTBATSWMatrix(
+        optim_phi, k_vector, optim_ar_coeffs, optim_ma_coeffs, tau
     )
-    g = updateTBATSGMatrix(
-        g,
-        gamma_bold,
-        optim_alpha,
-        optim_beta,
+    g, gamma_bold = makeTBATSGMatrix(
         k_vector,
+        optim_alpha,
+        adj_beta,
+        optim_beta,
         optim_gamma_one_v,
         optim_gamma_two_v,
-    )
-    F = updateTBATSFMatrix(
-        F,
-        optim_phi,
-        optim_alpha,
-        optim_beta,
-        gamma_bold,
-        optim_ar_coeffs,
-        optim_ma_coeffs,
         p,
         q,
         tau,
     )
+    F = makeTBATSFMatrix(
+        optim_phi,
+        tau,
+        optim_alpha,
+        optim_beta,
+        optim_ar_coeffs,
+        optim_ma_coeffs,
+        gamma_bold,
+        seasonal_periods,
+        k_vector,
+        harmonic_freqs=harmonic_freqs,
+    )
 
     if use_boxcox:
-        y_trans = boxcox(y, optim_BoxCox_lambda)
-        x_nought = boxcox(x_nought_untransformed, optim_BoxCox_lambda)
+        y_trans_final = np.ascontiguousarray(
+            boxcox(y_arr, optim_BoxCox_lambda), dtype=np.float64
+        )
+        x_nought = np.zeros_like(x_nought)
+        x_nought[:m1] = seed_state_matrix @ y_trans_final
+    else:
+        y_trans_final = y_trans_arr
 
-    fitted, errors, x = calcTBATSFaster(y_trans, w_transpose, g, F, x_nought)
+    fitted, errors, x = _tbats.calcSparseFilter(
+        y_trans_final,
+        bool(use_trend),
+        float(optim_alpha),
+        0.0 if optim_beta is None else float(optim_beta),
+        1.0 if optim_phi is None else float(optim_phi),
+        k_vec_i32,
+        cos_table,
+        sin_table,
+        np.ascontiguousarray(optim_gamma_one_v, dtype=np.float64),
+        np.ascontiguousarray(optim_gamma_two_v, dtype=np.float64),
+        np.zeros(0, dtype=np.float64)
+        if optim_ar_coeffs is None
+        else np.ascontiguousarray(optim_ar_coeffs, dtype=np.float64),
+        np.zeros(0, dtype=np.float64)
+        if optim_ma_coeffs is None
+        else np.ascontiguousarray(optim_ma_coeffs, dtype=np.float64),
+        x_nought,
+    )
 
-    sigma2 = np.sum(errors * errors) / len(y_trans)
+    sigma2 = float(np.sum(errors * errors)) / len(y_trans_final)
 
-    # Calculate log-likelihood
-    log_likelihood = res.fun
+    # Log-likelihood returned by optimizer
+    log_likelihood = float(log_likelihood)
 
-    # AIC
-    kval = len(optim_params) + x_nought.shape[0]
-    # special cases
-    if optim_BoxCox_lambda == 1:
+    # AIC: free optimized parameters + free initial states
+    # (excluding fixed-at-zero ARMA states and unobservable sine states)
+    n_nyquist = int(np.sum(sin_table == 0.0))
+    kval = len(optim_params) + (m1 - n_nyquist)
+    # Boundary decrements only for parameters actually included in optim_params
+    if use_boxcox and optim_BoxCox_lambda is not None and abs(optim_BoxCox_lambda - 1.0) < 1e-8:
         kval -= 1
-    if optim_beta is not None:
-        if abs(optim_beta) < 1e-08:
-            kval -= 1
-    if optim_phi is not None:
-        if optim_phi == 1:
-            kval -= 1
+    if use_trend and optim_beta is not None and abs(optim_beta) < 1e-8:
+        kval -= 1
+    if use_damped_trend and optim_phi is not None and abs(optim_phi - 1.0) < 1e-8:
+        kval -= 1
 
     aic = log_likelihood + 2 * kval
 
@@ -708,6 +1064,7 @@ def tbats_model_generator(
         "g": g,
         "x": x,
         "k_vector": k_vector,
+        "harmonic_freqs": harmonic_freqs,
         "BoxCox_lambda": optim_BoxCox_lambda,
         "p": p,
         "q": q,
@@ -727,6 +1084,7 @@ def tbats_model(
     use_trend,
     use_damped_trend,
     use_arma_errors,
+    harmonic_freqs=None,
 ):
     # First model - No ARMA errors
     ar_coeffs = None
@@ -744,6 +1102,7 @@ def tbats_model(
         use_arma_errors,
         ar_coeffs,
         ma_coeffs,
+        harmonic_freqs=harmonic_freqs,
     )
     best_model["description"] = {
         "use_boxcox": use_boxcox,
@@ -758,43 +1117,74 @@ def tbats_model(
         with np.errstate(invalid="ignore"):
             with warnings.catch_warnings():
                 warnings.filterwarnings("ignore")
-                fit = auto_arima_f(errors, max_d=0, seasonal=False)
+                fit = auto_arima_f(
+                    errors,
+                    d=0,
+                    max_d=0,
+                    seasonal=False,
+                    allowmean=False,
+                    allowdrift=False,
+                )
         p, q = fit["arma"][:2]
-        if p != 0:
-            ar_coeffs = np.zeros(p)
-        else:
-            ar_coeffs = None
-        if q != 0:
-            ma_coeffs = np.zeros(q)
-        else:
-            ma_coeffs = None
+        if p != 0 or q != 0:
+            ar_coeffs = np.zeros(p) if p != 0 else None
+            ma_coeffs = np.zeros(q) if q != 0 else None
 
-        model_arma_errors = tbats_model_generator(
-            y,
-            seasonal_periods,
-            k_vector,
-            use_boxcox,
-            bc_lower_bound,
-            bc_upper_bound,
-            use_trend,
-            use_damped_trend,
-            use_arma_errors,
-            ar_coeffs,
-            ma_coeffs,
-        )
+            model_arma_errors = tbats_model_generator(
+                y,
+                seasonal_periods,
+                k_vector,
+                use_boxcox,
+                bc_lower_bound,
+                bc_upper_bound,
+                use_trend,
+                use_damped_trend,
+                use_arma_errors,
+                ar_coeffs,
+                ma_coeffs,
+                harmonic_freqs=harmonic_freqs,
+            )
 
-        if (
-            model_arma_errors["aic"] < best_model["aic"]
-        ):  # inequality must be strict to prevent use_arma_errors = True when p = q = 0
-            best_model = model_arma_errors
-            best_model["description"] = {
-                "use_boxcox": use_boxcox,
-                "use_trend": use_trend,
-                "use_damped_trend": use_damped_trend,
-                "use_arma_errors": True,
-            }
+            if (
+                model_arma_errors["aic"] < best_model["aic"]
+            ):  # strict inequality prevents selecting ARMA without AIC improvement
+                best_model = model_arma_errors
+                best_model["description"] = {
+                    "use_boxcox": use_boxcox,
+                    "use_trend": use_trend,
+                    "use_damped_trend": use_damped_trend,
+                    "use_arma_errors": True,
+                }
 
     return best_model
+
+
+def _constant_series_model(y):
+    n = len(y)
+    c = float(y[0])
+    return {
+        "fitted": np.full((1, n), c, dtype=np.float64),
+        "errors": np.zeros((1, n), dtype=np.float64),
+        "sigma2": 0.0,
+        "aic": 0.0,
+        "optim_params": np.array([0.0], dtype=np.float64),
+        "F": np.array([[1.0]], dtype=np.float64),
+        "w_transpose": np.array([[1.0]], dtype=np.float64),
+        "g": np.array([[0.0]], dtype=np.float64),
+        "x": np.full((n, 1), c, dtype=np.float64),
+        "k_vector": np.array([], dtype=np.int64),
+        "harmonic_freqs": np.array([], dtype=np.float64),
+        "BoxCox_lambda": None,
+        "p": 0,
+        "q": 0,
+        "seed_states": np.array([c], dtype=np.float64),
+        "description": {
+            "use_boxcox": False,
+            "use_trend": False,
+            "use_damped_trend": False,
+            "use_arma_errors": False,
+        },
+    }
 
 
 def tbats_selection(
@@ -811,29 +1201,29 @@ def tbats_selection(
     if not use_trend and use_damped_trend:
         raise ValueError("Can't use damped trend without trend")
 
-    # Sort seasonal periods
-    seasonal_periods = np.sort(seasonal_periods)
+    # Validate seasonal periods (allow 1 as non-seasonal, or >= 2)
+    seasonal_periods = _validate_season_length(seasonal_periods)
 
-    # Check if there are missing values
-    indices = np.where(np.isnan(y))[0]
-    if len(indices) > 0:
-        max_index = indices[-1]
-        y = y[max_index + 1 : len(y)]
+    # Validate input series (reject empty or missing/non-finite values)
+    y = np.asarray(y, dtype=np.float64).ravel()
+    if y.size == 0:
+        raise ValueError("Input series `y` must not be empty.")
+    if not np.all(np.isfinite(y)):
+        raise ValueError("Input series `y` contains NaN or non-finite values.")
 
-    # Check if there are negative values
+    # Short-circuit constant (or length-1) series
+    if len(y) == 1 or np.ptp(y) == 0.0:
+        return _constant_series_model(y)
+
+    # Check if there are negative or zero values
     if use_boxcox in (True, None) and np.any(y <= 0):
         warnings.warn(
             "Data contains zero or negative values, disabling Box-Cox transformation."
         )
         use_boxcox = False
 
-    # Choose the number of harmonics
-    ks = []
-    z = y.copy()
-    for period in seasonal_periods:
-        k, z = find_harmonics(z, period)
-        ks.append(k)
-    k_vector = np.array(ks)
+    # Choose the number of harmonics (with per-harmonic deduplication across periods)
+    active_periods, k_vector, harmonic_freqs = _select_harmonics(y, seasonal_periods)
 
     # Select combinations to try out
     if use_boxcox is None:
@@ -866,7 +1256,7 @@ def tbats_selection(
     for boxcox_var, (trend, damped_trend), arma_errors in combinations:
         new_mod = tbats_model(
             y,
-            seasonal_periods,
+            active_periods,
             k_vector,
             boxcox_var,
             bc_lower_bound,
@@ -874,6 +1264,7 @@ def tbats_selection(
             trend,
             damped_trend,
             arma_errors,
+            harmonic_freqs=harmonic_freqs,
         )
         if new_mod["aic"] < mod["aic"]:
             mod = new_mod
@@ -900,19 +1291,21 @@ def tbats_forecast(mod, h):  # this function is the same as bats_forecast
 
 
 def _compute_sigmah(obj, h):
+    """Computes the forecast standard deviation sigmah required for prediction intervals.
+
+    Uses exact matrix-vector recurrence v_j = F^j g, c_j = w' v_{j-1}.
     """
-    Computes the sigmah requiered for prediction intervals
-    """
-    var_mult = np.zeros(h)
-    var_mult[0] = 1
+    var_mult = np.zeros(h, dtype=np.float64)
+    var_mult[0] = 1.0
     if h > 1:
+        w = obj["w_transpose"][0]
+        F = obj["F"]
+        v = obj["g"][:, 0].copy()
         for j in range(1, h):
-            if j == 1:
-                f_running = np.eye(obj["F"].shape[1])
-            else:
-                f_running = np.dot(f_running, obj["F"])
-            cj = np.dot(np.dot(obj["w_transpose"][0], f_running), obj["g"][:, 0])
-            var_mult[j] = var_mult[j - 1] + cj**2
+            cj = float(np.dot(w, v))
+            var_mult[j] = var_mult[j - 1] + cj * cj
+            if j < h - 1:
+                v = F @ v
     sigma2h = obj["sigma2"] * var_mult
     sigmah = np.sqrt(sigma2h)
     return sigmah

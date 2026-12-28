@@ -60,7 +60,6 @@ def _warn_distribution_mismatch(error_distribution, fitted_dist):
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
-from scipy.special import inv_boxcox
 
 from statsforecast.arima import (
     Arima,
@@ -100,7 +99,13 @@ from .ces import auto_ces, forecast_ces, forward_ces
 from .garch import garch_forecast, garch_model
 from .mfles import MFLES as _MFLES
 from .mstl import mstl
-from .tbats import _compute_sigmah, tbats_forecast, tbats_selection
+from .tbats import (
+    _compute_sigmah,
+    _safe_inv_boxcox,
+    _validate_season_length,
+    tbats_forecast,
+    tbats_selection,
+)
 from .theta import auto_theta, forecast_theta, forward_theta
 from .ucm import UCM, LocalLevel, LocalLinearTrend, SmoothTrend  # noqa: F401
 
@@ -1824,7 +1829,7 @@ class AutoTBATS(_TS):
         - [De Livera, Alysha M (2017). Modeling time series with complex seasonal patterns using exponential smoothing. Monash University. Thesis.](https://doi.org/10.4225/03/589299681de3d)
 
     Args:
-        seasonal_periods (int or list of int): Number of observations per unit of time. Ex: 24 Hourly data.
+        season_length (int, float, or list of int/float): Number of observations per unit of time (1 for non-seasonal, or >= 2 for seasonal periods). Ex: 24 for hourly data, or [24, 168] for daily and weekly seasonality.
         use_boxcox (bool, default=None): Whether or not to use a Box-Cox transformation. By default tries both.
         bc_lower_bound (float, default=0.0): Lower bound for the Box-Cox transformation.
         bc_upper_bound (float, default=1.0): Upper bound for the Box-Cox transformation.
@@ -1836,7 +1841,7 @@ class AutoTBATS(_TS):
 
     def __init__(
         self,
-        season_length: Union[int, List[int]],
+        season_length: Union[int, float, List[Union[int, float]]],
         use_boxcox: Optional[bool] = None,
         bc_lower_bound: float = 0.0,
         bc_upper_bound: float = 1.0,
@@ -1845,9 +1850,10 @@ class AutoTBATS(_TS):
         use_arma_errors: bool = True,
         alias: str = "AutoTBATS",
     ):
-        if isinstance(season_length, int):
-            season_length = [season_length]
-        self.season_length = list(season_length)
+        validated = _validate_season_length(season_length)
+        self.season_length = [
+            int(m) if m.is_integer() else float(m) for m in validated
+        ]
         self.use_boxcox = use_boxcox
         self.bc_lower_bound = bc_lower_bound
         self.bc_upper_bound = bc_upper_bound
@@ -1901,11 +1907,8 @@ class AutoTBATS(_TS):
             pred_int = _calculate_intervals(res, level, h, sigmah)
             res = {**res, **pred_int}
         if self.model_["BoxCox_lambda"] is not None:
-            res_trans = {
-                k: inv_boxcox(v, self.model_["BoxCox_lambda"]) for k, v in res.items()
-            }
-            for k, v in res_trans.items():
-                res_trans[k] = np.where(np.isnan(v), res[k], v)
+            lam = self.model_["BoxCox_lambda"]
+            res_trans = {k: _safe_inv_boxcox(v, lam) for k, v in res.items()}
         else:
             res_trans = res
         return res_trans
@@ -1925,11 +1928,8 @@ class AutoTBATS(_TS):
             fitted_pred_int = _add_fitted_pi(res, se, level)
             res = {**res, **fitted_pred_int}
         if self.model_["BoxCox_lambda"] is not None:
-            res_trans = {
-                k: inv_boxcox(v, self.model_["BoxCox_lambda"]) for k, v in res.items()
-            }
-            for k, v in res_trans.items():
-                res_trans[k] = np.where(np.isnan(v), res[k], v)
+            lam = self.model_["BoxCox_lambda"]
+            res_trans = {k: _safe_inv_boxcox(v, lam) for k, v in res.items()}
         else:
             res_trans = res
         return res_trans
@@ -1983,9 +1983,8 @@ class AutoTBATS(_TS):
                 fitted_pred_int = _add_fitted_pi(res, se, level)
                 res = {**res, **fitted_pred_int}
         if mod["BoxCox_lambda"] is not None:
-            res_trans = {k: inv_boxcox(v, mod["BoxCox_lambda"]) for k, v in res.items()}
-            for k, v in res_trans.items():
-                res_trans[k] = np.where(np.isnan(v), res[k], v)
+            lam = mod["BoxCox_lambda"]
+            res_trans = {k: _safe_inv_boxcox(v, lam) for k, v in res.items()}
         else:
             res_trans = res
         return res_trans
@@ -6526,7 +6525,7 @@ class TBATS(AutoTBATS):
         - [De Livera, Alysha M (2017). Modeling time series with complex seasonal patterns using exponential smoothing. Monash University. Thesis.](https://doi.org/10.4225/03/589299681de3d)
 
     Args:
-        season_length (Union[int, List[int]]): Number of observations per unit of time. Ex: 24 Hourly data.
+        season_length (Union[int, float, List[Union[int, float]]]): Number of observations per unit of time (1 for non-seasonal, or >= 2 for seasonal periods). Ex: 24 for hourly data.
         use_boxcox (Optional[bool]): Whether or not to use a Box-Cox transformation. Default True.
         bc_lower_bound (float): Lower bound for the Box-Cox transformation. Default 0.0.
         bc_upper_bound (float): Upper bound for the Box-Cox transformation. Default 1.0.
@@ -6538,7 +6537,7 @@ class TBATS(AutoTBATS):
 
     def __init__(
         self,
-        season_length: Union[int, List[int]],
+        season_length: Union[int, float, List[Union[int, float]]],
         use_boxcox: Optional[bool] = True,
         bc_lower_bound: float = 0.0,
         bc_upper_bound: float = 1.0,
