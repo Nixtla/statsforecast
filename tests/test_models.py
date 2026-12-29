@@ -150,6 +150,37 @@ def test_conformal_intervals_invalid_h():
         ConformalIntervals(h=0)
 
 
+def test_conformal_error_intervals_share_quantiles(monkeypatch):
+    import statsforecast.models as models
+
+    scores = np.arange(24).reshape(8, 3)[::-1]
+    mean = np.array([2.0, 4.0, 6.0])
+    calls = []
+    quantile = models._conformal_quantile
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return quantile(*args, **kwargs)
+
+    monkeypatch.setattr(models, "_conformal_quantile", counted)
+    fcst = models._add_conformal_error_intervals({"mean": mean}, scores, [25, 62.5, 95])
+
+    assert list(fcst) == [
+        "mean",
+        "lo-95",
+        "lo-62.5",
+        "lo-25",
+        "hi-25",
+        "hi-62.5",
+        "hi-95",
+    ]
+    # Upper order statistics for eight scores: ceil(9 * q), capped at 8.
+    for level, rank in [(25, 3), (62.5, 6), (95, 8)]:
+        np.testing.assert_array_equal(fcst[f"lo-{level}"], mean - scores[-rank])
+        np.testing.assert_array_equal(fcst[f"hi-{level}"], mean + scores[-rank])
+    assert len(calls) == 1
+
+
 def test_conformal_error_intervals():
     """Test conformal_error method produces valid intervals."""
     conf_intervals = ConformalIntervals(h=12, n_windows=2, method="conformal_error")
