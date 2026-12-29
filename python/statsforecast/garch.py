@@ -112,7 +112,7 @@ def garch_model(x, p, q):
         "q": q,
         "coeff": coeff,
         "message": result.message,
-        "y_vals": x[-p:],
+        "y_vals": x[-p:].copy(),
         "sigma2_vals": sigma2[-q:] if q > 0 else np.array([]),
         "filtered_sigma2": sigma2,
         "fitted": fitted,

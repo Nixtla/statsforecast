@@ -2240,6 +2240,16 @@ def test_garch_old_fits_ask_for_refit():
         model.predict_in_sample(level=[80])
 
 
+@pytest.mark.parametrize("model", [GARCH(1, 1), ARCH(2)], ids=["GARCH", "ARCH"])
+def test_garch_predict_is_independent_of_training_array(model):
+    y = generate_garch_data(1000, 0.5, np.array([0.3, 0.2]), np.array([0.3, 0.1]))
+    model.fit(y)
+    expected = model.predict(2, level=[95])
+
+    y.fill(0.0)
+    np.testing.assert_equal(model.predict(2, level=[95]), expected)
+
+
 def test_garch_fit_and_forecast_do_not_touch_global_rng():
     y = np.random.default_rng(1).standard_normal(500)
     # a seed the models would not use, so reseeding can't go unnoticed
