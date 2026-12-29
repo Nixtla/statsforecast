@@ -1677,3 +1677,35 @@ def test_future_exog_column_order(n_jobs, as_polars, method):
     np.testing.assert_allclose(
         result["LinearRegression"].to_numpy(), df.loc[df.ds >= 17, "y"]
     )
+
+
+@pytest.mark.parametrize("start_method", ["fit", "fit_predict"])
+@pytest.mark.parametrize("next_method", ["forecast", "cross_validation", "simulate"])
+@pytest.mark.parametrize("n_series", [1, 2])
+def test_predict_rejects_stale_models_after_new_data(start_method, next_method, n_series):
+    df = pd.DataFrame({"unique_id": ["a"] * 8, "ds": range(8), "y": range(8)})
+    other_df = pd.concat(
+        [
+            df.assign(unique_id=f"b{i}", ds=df.ds + 100, y=df.y + 100 * (i + 1))
+            for i in range(n_series)
+        ],
+        ignore_index=True,
+    )
+    sf = StatsForecast(models=[Naive()], freq=1)
+    kwargs = {"h": 1} if start_method == "fit_predict" else {}
+    getattr(sf, start_method)(df=df, **kwargs)
+    assert sf.predict(h=1)["Naive"].tolist() == [7.0]
+
+    kwargs = {"seed": 0} if next_method == "simulate" else {}
+    getattr(sf, next_method)(df=other_df, h=1, **kwargs)
+    with pytest.raises(ValueError, match="You must call the fit method"):
+        sf.predict(h=1)
+
+    # A fresh fit restores the invariant and predictions for the new series.
+    sf.fit(other_df)
+    expected = [107.0 + 100 * i for i in range(n_series)]
+    predicted = sf.predict(h=1)
+    assert predicted["unique_id"].tolist() == [f"b{i}" for i in range(n_series)]
+    assert predicted["Naive"].tolist() == expected
+    assert predicted["ds"].tolist() == [108] * n_series
+    assert sf.predict(h=1).equals(predicted)
