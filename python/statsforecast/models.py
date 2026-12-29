@@ -190,13 +190,14 @@ def _add_conformal_error_intervals(
     Returns the modified `fcst` dict.
     """
     # the margin on absolute scores is an upper bound at every level, even below 50
-    quantiles = {
-        lv: _conformal_quantile(cs, lv / 100, upper=True, axis=0) for lv in level
-    }
-    for lv in reversed(level):
-        fcst[f"lo-{lv}"] = fcst["mean"] - quantiles[lv]
-    for lv in level:
-        fcst[f"hi-{lv}"] = fcst["mean"] + quantiles[lv]
+    if len(level) == 0:
+        return fcst
+    # Request all ranks together so the calibration scores are sorted once.
+    margins = _conformal_quantile(cs, [lv / 100 for lv in level], upper=True, axis=0)
+    for lv, margin in zip(reversed(level), reversed(margins)):
+        fcst[f"lo-{lv}"] = fcst["mean"] - margin
+    for lv, margin in zip(level, margins):
+        fcst[f"hi-{lv}"] = fcst["mean"] + margin
     return fcst
 
 
