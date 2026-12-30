@@ -9,6 +9,7 @@ from statsforecast.theta import (
     forecast_theta,
     forward_theta,
     initparamtheta,
+    simulate_theta,
     switch_theta,
     thetamodel,
 )
@@ -518,6 +519,22 @@ def test_theta_short_series_no_nan_intervals():
     assert not np.isnan(out["lo-95"]).any(), "NaN in lower prediction interval"
     assert not np.isnan(out["hi-95"]).any(), "NaN in upper prediction interval"
     assert not np.isnan(out["mean"]).any(), "NaN in point forecast"
+
+
+def test_theta_unseeded_simulations_draw_fresh_paths(air_passengers, monkeypatch):
+    """Separate simulations should not replay the same paths without a seed."""
+    model = auto_theta(air_passengers, m=1, model="STM")
+    default_rng = np.random.default_rng
+    seeds = iter([1, 2])
+
+    # Supply deterministic entropy for requests without a seed.
+    def make_rng(seed=None):
+        return default_rng(next(seeds) if seed is None else seed)
+
+    monkeypatch.setattr(np.random, "default_rng", make_rng)
+    first = simulate_theta(model, h=4, n_paths=3)
+    second = simulate_theta(model, h=4, n_paths=3)
+    assert not np.array_equal(first, second)
 
 
 def test_theta_pi_stays_centered_for_static_models():
