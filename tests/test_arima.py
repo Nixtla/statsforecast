@@ -1120,6 +1120,36 @@ def test_laplace_forward_arima_scores_the_stored_scale():
     assert refit["sigma2"] == doubled["sigma2"]
 
 
+def test_laplace_forward_arima_zero_residuals():
+    # every residual is zero: the profiled scale is 0 and the likelihood is
+    # undefined, but a stored scale b still scores the data, l(b) = -n * log(2b)
+    y = np.full(40, 3.0)
+    kwargs = dict(
+        order=(0, 0, 0), fixed=np.array([3.0]), method="ML", distribution="laplace"
+    )
+    assert math.isnan(Arima(y, **kwargs)["loglik"])
+    fit = Arima(y + np.random.default_rng(0).laplace(size=y.size), **kwargs)
+    refit = forward_arima(fit, y, method="ML")
+    b = math.sqrt(fit["sigma2"] / 2.0)
+    expected = -refit["nobs"] * math.log(2.0 * b)
+    assert refit["loglik"] == pytest.approx(expected, rel=1e-10)
+    assert refit["sigma2"] == fit["sigma2"]
+
+
+def test_laplace_forward_arima_zero_stored_scale():
+    # a constant series stores sigma2 = 0, which can't score new data, so the
+    # refit profiles the scale as it did before
+    y = np.full(40, 3.0)
+    kwargs = dict(
+        order=(0, 0, 0), fixed=np.array([3.0]), method="ML", distribution="laplace"
+    )
+    fit = Arima(y, **kwargs)
+    assert fit["sigma2"] == 0.0
+    noisy = y + np.random.default_rng(0).laplace(size=y.size)
+    refit = forward_arima(fit, noisy, method="ML")
+    assert refit["loglik"] == pytest.approx(Arima(noisy, **kwargs)["loglik"])
+
+
 @pytest.mark.parametrize("distribution", list(_DIST_PARAM_KEYS))
 @pytest.mark.parametrize("approximation", [False, True])
 def test_distribution_autoarima_exhaustive(distribution, approximation):

@@ -383,10 +383,10 @@ def arima(
             return math.inf
         std_resid = res[3]  # standardized innovations eₜ = vₜ/√fₜ
         sum_abs = np.nansum(np.abs(std_resid))
-        if sum_abs <= 0:
-            return math.nan
         b_hat = sum_abs / res[2]
         if laplace_scale is None:
+            if sum_abs <= 0:
+                return math.nan
             return math.log(b_hat) + 0.5 * res[1] / res[2]
         # -ℓ/n at the fixed scale, less the same constant as the profiled form
         # above, so both agree when laplace_scale == b_hat
@@ -840,7 +840,7 @@ def arima(
         elif (
             fixed_dist is not None
             and distribution == Distribution.LAPLACE
-            and "sigma2" in fixed_dist
+            and fixed_dist.get("sigma2", 0.0) > 0
         ):
             # laplace has no tail to pin, so keep its scale fixed directly
             if not no_optim:
