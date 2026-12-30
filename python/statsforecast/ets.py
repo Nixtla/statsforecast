@@ -1457,8 +1457,6 @@ def simulate_ets(
 
     # Set up random generator
     rng = np.random.default_rng(seed)
-    if seed is not None:
-        np.random.seed(seed)  # For backward compatibility
 
     sigma = model["sigma2"]
     season_length = model["m"]

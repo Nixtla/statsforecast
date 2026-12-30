@@ -2,7 +2,14 @@ import numpy as np
 import pandas as pd
 import pytest
 from statsforecast import StatsForecast
-from statsforecast.models import AutoETS, AutoARIMA, AutoCES, AutoTheta
+from statsforecast.models import (
+    AutoARIMA,
+    AutoCES,
+    AutoETS,
+    AutoTheta,
+    Naive,
+    SeasonalNaive,
+)
 
 
 def test_simulate_basic():
@@ -200,6 +207,32 @@ def test_simulate_multiple_configs():
     sim_df = sf.simulate(h=5, df=df, n_paths=2, seed=42)
     assert "ETS_1" in sim_df.columns
     assert "ETS_2" in sim_df.columns
+
+
+@pytest.mark.parametrize("n_jobs", [1, 2])
+def test_simulate_does_not_touch_global_rng(n_jobs):
+    rng = np.random.default_rng(0)
+    df = pd.DataFrame(
+        {
+            "unique_id": np.repeat([0, 1], 30),
+            "ds": pd.to_datetime(["2020-01-01"] * 60)
+            + pd.to_timedelta(np.tile(np.arange(30), 2), unit="D"),
+            "y": 10 + rng.standard_normal(60).cumsum(),
+        }
+    )
+    models = [
+        AutoETS(season_length=1),
+        AutoARIMA(season_length=1),
+        AutoTheta(season_length=1),
+        Naive(),
+        SeasonalNaive(season_length=7),
+    ]
+    sf = StatsForecast(models=models, freq="D", n_jobs=n_jobs)
+    # a seed the simulation would not use, so reseeding can't go unnoticed
+    np.random.seed(123)
+    state = np.random.get_state()
+    sf.simulate(h=3, df=df, n_paths=2, seed=7)
+    np.testing.assert_equal(np.random.get_state(), state)
 
 
 if __name__ == "__main__":
