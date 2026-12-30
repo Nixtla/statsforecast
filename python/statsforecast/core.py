@@ -478,8 +478,7 @@ class GroupedArray(BaseGroupedArray):
         n_groups = self.n_groups
         n_models = len(models)
         if seeds is None and seed is not None:
-            np.random.seed(seed)
-            seeds = np.random.randint(0, 2**31, size=n_groups)
+            seeds = np.random.RandomState(seed).randint(0, 2**31, size=n_groups)
         out = np.full(
             (n_groups * n_paths * h, n_models), fill_value=np.nan, dtype=self.data.dtype
         )
@@ -990,8 +989,9 @@ class _StatsForecast:
         # Pre-calculate seeds for each group to ensure consistency across models
         # and different seeds across groups even in parallel
         if seed is not None:
-            np.random.seed(seed)
-            all_seeds = np.random.randint(0, 2**31, size=self.ga.n_groups)
+            all_seeds = np.random.RandomState(seed).randint(
+                0, 2**31, size=self.ga.n_groups
+            )
         else:
             all_seeds = None
 

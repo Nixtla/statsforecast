@@ -1875,8 +1875,6 @@ def simulate_arima(
 
     # Set up random generator
     rng = np.random.default_rng(seed)
-    if seed is not None:
-        np.random.seed(seed)  # For backward compatibility
 
     # Regression component (similar to forecast_arima and predict_arima)
     use_drift = "drift" in model["coef"].keys()

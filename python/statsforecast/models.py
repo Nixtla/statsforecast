@@ -3666,8 +3666,6 @@ class Naive(_TS):
             raise Exception("You have to use the `fit` method first")
 
         rng = np.random.default_rng(seed)
-        if seed is not None:
-            np.random.seed(seed)
 
         # Naive: y_t = y_{t-1} + e_t
         # Simulation: y_{T+h} = y_T + sum_{i=1}^h e_{T+i}
@@ -4154,8 +4152,6 @@ class SeasonalNaive(_TS):
             raise Exception("You have to use the `fit` method first")
 
         rng = np.random.default_rng(seed)
-        if seed is not None:
-            np.random.seed(seed)
 
         m = self.season_length
         sigma = self.model_["sigma"]

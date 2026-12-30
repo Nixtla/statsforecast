@@ -360,10 +360,6 @@ def simulate_theta(
     np.ndarray
         Simulated paths of shape (n_paths, h).
     """
-    # Set up random generator
-    if seed is not None:
-        np.random.seed(seed)
-
     residuals_tail = model["residuals"][3:]
     if len(residuals_tail) < 2:
         warnings.warn(
