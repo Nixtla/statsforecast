@@ -24,7 +24,7 @@ def calc_mae(y_true, y_pred):
 
 
 def calc_mape(y_true, y_pred):
-    pct_err = np.abs((y_true - y_pred) / (y_pred + 1e-6))
+    pct_err = np.abs(y_true - y_pred) / (np.abs(y_true) + 1e-6)
     return np.mean(pct_err)
 
 
