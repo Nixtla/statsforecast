@@ -383,7 +383,7 @@ def simulate_theta(
         alpha=model["par"]["alpha"],
         theta=model["par"]["theta"],
         mean_y=model["mean_y"],
-        seed=seed if seed is not None else 0,
+        seed=seed,
         n_samples=n_paths,
         error_distribution=error_distribution,
         error_params=error_params,
