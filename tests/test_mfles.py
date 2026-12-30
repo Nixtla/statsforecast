@@ -1,6 +1,7 @@
 import numpy as np
 import pandas as pd
-from statsforecast.mfles import MFLES
+import pytest
+from statsforecast.mfles import MFLES, calc_mape
 
 
 class TestMFLES:
@@ -112,3 +113,39 @@ def test_mfles_predict_matches_previously_fitted_model():
     refitted = MFLES()
     refitted.fit(y, seasonal_period=[2, 4])
     np.testing.assert_allclose(refitted.predict(8), expected, rtol=1e-6)
+
+
+@pytest.mark.parametrize(
+    "y_true, y_pred, expected",
+    [(100, 200, 1.0), (100, 50, 0.5), (-100, -50, 0.5)],
+)
+def test_mape_is_relative_to_the_actual_values(y_true, y_pred, expected):
+    actual = calc_mape(np.full(3, y_true), np.full(3, y_pred))
+    np.testing.assert_allclose(actual, expected, rtol=1e-6)
+
+
+def test_optimize_with_mape():
+    # the level drops in the last year, so most configurations forecast too much
+    t = np.arange(48)
+    y = np.where(t < 36, 100.0, 60.0) + 5 * np.sin(2 * np.pi * t / 12)
+    configs = {"seasonal_period": [None, [12]], "seasonality_weights": [False, True]}
+    cv = dict(test_size=12, step_size=12)
+    model = MFLES(verbose=0)
+    best = model.optimize(
+        y, n_steps=2, seasonal_period=12, metric="mape", params=configs, **cv
+    )
+
+    def mape(config):
+        errors = []
+        for end in (36, 24):
+            model.fit(y[:end], **config)
+            actual = y[end : end + 12]
+            errors.append(np.mean(np.abs(actual - model.predict(12)) / actual))
+        return np.mean(errors)
+
+    candidates = [
+        {"seasonal_period": None, "seasonality_weights": False},
+        {"seasonal_period": [12], "seasonality_weights": False},
+        {"seasonal_period": [12], "seasonality_weights": True},
+    ]
+    assert best == min(candidates, key=mape)
