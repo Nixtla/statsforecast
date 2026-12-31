@@ -54,6 +54,24 @@ class TestMFLES:
         assert len(predicted) == 24
 
 
+def test_smape_with_signed_and_zero_values():
+    from statsforecast.mfles import calc_smape
+
+    actual = np.array([3.0, -1.0, 0.0])
+    forecast = np.array([1.0, 1.0, 0.0])
+    expected = (1.0 + 2.0 + 0.0) / 3
+    np.testing.assert_allclose(calc_smape(actual, forecast), expected, rtol=1e-6)
+    np.testing.assert_allclose(calc_smape(-actual, -forecast), expected, rtol=1e-6)
+
+
+def test_mfles_optimize_smape_across_zero():
+    # The training trend forecasts 5, opposite in sign to the held-out value.
+    model = MFLES(verbose=0)
+    y = np.array([1.0, 2.0, 3.0, 4.0, -5.0])
+    model.optimize(y, test_size=1, n_steps=1, params={"max_rounds": [5]})
+    np.testing.assert_allclose(model.metrics, [2.0], rtol=1e-6)
+
+
 def test_mfles_seasonal_period_longer_than_series():
     model = MFLES()
     model.fit(np.arange(8, dtype=float), seasonal_period=12)
