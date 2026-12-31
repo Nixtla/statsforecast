@@ -29,7 +29,8 @@ def calc_mape(y_true, y_pred):
 
 
 def calc_smape(y_true, y_pred):
-    pct_err = 2 * np.abs(y_true - y_pred) / np.abs(y_true + y_pred + 1e-6)
+    denominator = np.abs(y_true) + np.abs(y_pred) + 1e-6
+    pct_err = 2 * np.abs(y_true - y_pred) / denominator
     return np.mean(pct_err)
 
 
