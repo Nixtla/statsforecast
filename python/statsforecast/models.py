@@ -618,7 +618,16 @@ class AutoARIMA(_TS):
         level: Optional[List[int]] = None,
         fitted: bool = False,
     ):
-        r"""Apply fitted ARIMA model to a new time series.
+        r"""Apply the fitted ARIMA model to a new time series.
+
+        Call `fit` first. Unlike `predict`, which forecasts from the end of
+        the training series, `forward` forecasts from the end of `y` using
+        the fitted order and coefficients without repeating model selection.
+
+        Pass the full history to use for this forecast. For example, to
+        include new observations after training, pass both the training
+        observations and the new observations in `y`. Successive calls do
+        not append observations to the fitted model.
 
         Args:
             y (numpy.array): Clean time series of shape (n, ).
