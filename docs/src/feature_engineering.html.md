@@ -48,3 +48,21 @@ model = MSTL(season_length=[7, 28])
 train_df, X_df = mstl_decomposition(series, model, 'D', horizon)
 assert train_df.columns.intersection(X_df.columns).tolist() == ['unique_id', 'ds', 'trend', 'seasonal7', 'seasonal28']
 ```
+
+## Classify demand patterns
+
+::: statsforecast.feature_engineering.classify_demand
+
+```python
+import pandas as pd
+from statsforecast.feature_engineering import classify_demand
+
+history = pd.DataFrame(
+    {"unique_id": "part-A", "ds": [1, 2, 3, 4], "y": [5, 5, 0, 0]}
+)
+classify_demand(history)
+```
+
+Two of four periods have positive demand, so ADI is 2. Both orders have
+the same size, so CV² is 0. This gives the label `intermittent`. Use only
+the training history when computing these features for a forecast.
