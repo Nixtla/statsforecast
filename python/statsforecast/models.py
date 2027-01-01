@@ -3451,6 +3451,9 @@ class HistoricAverage(_TS):
         """
         Simulate future paths from a fitted HistoricAverage model.
 
+        With normal errors, all horizons in a path share the uncertainty in
+        the estimated mean. Each step also has its own independent innovation.
+
         Parameters
         ----------
         h : int
@@ -3490,8 +3493,10 @@ class HistoricAverage(_TS):
         mean = self.model_["mean"][0]
         residuals = self.model_.get("residuals", None)
 
-        # For HistoricAverage, the prediction variance is sigma^2 * (1 + 1/n)
-        adj_sigma = sigma * np.sqrt(1 + 1 / n)
+        # Keep the one-step draw unchanged. For longer Gaussian paths, draw
+        # the mean error once per path so distinct steps have covariance sigma^2 / n.
+        share_mean_error = error_distribution == "normal" and h > 1
+        adj_sigma = sigma if share_mean_error else sigma * np.sqrt(1 + 1 / n)
 
         errors = sample_errors(
             size=(n_paths, h),
@@ -3501,6 +3506,8 @@ class HistoricAverage(_TS):
             residuals=residuals,
             rng=rng,
         )
+        if share_mean_error:
+            errors += rng.normal(0, sigma / np.sqrt(n), size=(n_paths, 1))
         return mean + errors
 
     def predict_in_sample(self, level: Optional[List[int]] = None):

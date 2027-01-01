@@ -973,6 +973,19 @@ class TestHistoricAverage:
         ha = HistoricAverage()
         assert_class(ha, x=ap, h=12, level=[80, 90])
 
+    def test_simulation_shares_mean_uncertainty_across_horizons(self):
+        y = np.array([1.0, 2.0, 4.0, 5.0])
+        n, h = len(y), 8
+        sigma2 = y.var(ddof=1)
+        paths = HistoricAverage().fit(y).simulate(h=h, n_paths=20_000, seed=42)
+
+        np.testing.assert_allclose(paths.var(axis=0), sigma2 * (1 + 1 / n), rtol=0.05)
+        # Averaging a path reduces the innovation variance, but all steps
+        # use the same estimate of the historical mean.
+        np.testing.assert_allclose(
+            paths.mean(axis=1).var(), sigma2 * (1 / h + 1 / n), rtol=0.05
+        )
+
     def test_historic_average_fit_predict(self):
         ha = HistoricAverage()
         ha.fit(ap)
