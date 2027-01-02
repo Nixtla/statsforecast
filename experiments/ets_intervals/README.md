@@ -2,7 +2,7 @@
 
 ## Introduction
 
-[AutoETS](https://nixtlaverse.nixtla.io/statsforecast/models#class-autoets) is a fast and reliable model in [StatsForecast](https://nixtlaverse.nixtla.io/statsforecast/) that automatically selects the best [ETS model](https://otexts.com/fpp3/ets.html) for a given time series. It is a probabilistic model and it can generate prediction intervals for any confidence level. In this experiment, we'll show that these prediction intervals are accurate and fast when compared to two well-known forecasting libraries: R's [forecast](https://pkg.robjhyndman.com/forecast/) package and [statsmodels](https://www.statsmodels.org/dev/index.html).
+[AutoETS](https://nixtlaverse.nixtla.io/statsforecast/docs/models/autoets.html) is a fast and reliable model in [StatsForecast](https://nixtlaverse.nixtla.io/statsforecast/) that automatically selects the best [ETS model](https://otexts.com/fpp3/ets.html) for a given time series. It is a probabilistic model and it can generate prediction intervals for any confidence level. In this experiment, we'll show that these prediction intervals are accurate and fast when compared to two well-known forecasting libraries: R's [forecast](https://pkg.robjhyndman.com/forecast/) package and [statsmodels](https://www.statsmodels.org/dev/index.html).
 
 ## Experiment
 
@@ -69,9 +69,9 @@ Both StatsForecast and R can automatically select the best ETS model for a given
 - StatsForecast's AutoETS produces prediction intervals that are close in accuracy to the ones produced by R's forecast library and by statsmodels.
 - For most frequencies, StatsForecast is faster than R and statsmodels. In the monthly frequency, which corresponds to 48% of the M4 Competition dataset, StatsForecast is 2.2x faster than R and 5x faster than statsmodels.
 - In terms of accuracy, StatsForecast's results are not surprising since AutoETS is a mirror of R's ets function. However, in terms of time, StatsForecast's performance is superior to both R and statsmodels.
-- StatsForecast has multiple probabilistic models in addition to AutoETS. See the full list [here](https://nixtlaverse.nixtla.io/statsforecast/src/core/models_intro).
+- StatsForecast has multiple probabilistic models in addition to AutoETS. See the full list [here](https://nixtlaverse.nixtla.io/statsforecast/src/core/models.html).
 
 ## References
 
-- StatsForecast [quick start guide](https://nixtlaverse.nixtla.io/statsforecast/docs/getting-started/1_Getting_Started_short).
-- A tutorial on probabilistic forecasting using StatsForecast can be found [here](https://nixtlaverse.nixtla.io/statsforecast/docs/tutorials/UncertaintyIntervals).
+- StatsForecast [quick start guide](https://nixtlaverse.nixtla.io/statsforecast/docs/getting-started/getting_started_short.html).
+- A tutorial on probabilistic forecasting using StatsForecast can be found [here](https://nixtlaverse.nixtla.io/statsforecast/docs/tutorials/uncertaintyintervals.html).

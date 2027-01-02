@@ -1,6 +1,6 @@
 # ETS is faster and more accurate than NeuralProphet (in most cases). 
 
-We benchmarked on more than 55K series and show that `ETS` improves _MAPE_ and _sMAPE_ forecast accuracy by _32%_ and _19%_, respectively, with _104x_ less computational time over [`NeuralProphet`](https://neuralprophet.com/html/index.html).
+We benchmarked on more than 55K series and show that `ETS` improves _MAPE_ and _sMAPE_ forecast accuracy by _32%_ and _19%_, respectively, with _104x_ less computational time over [`NeuralProphet`](https://neuralprophet.com/).
 
 ### Install StatsForecast
 ```bash
@@ -13,7 +13,7 @@ pip install statsforecast
 
 ## Background
 
-In this experiment, we test [`NeuralProphet`](https://neuralprophet.com/html/index.html)'s introduction as a "successor" to Facebook-`Prophet` and compare it with classic Exponential Smoothing (`ETS`). We show that it is not the case that `ETS` has "too restrictive assumptions and parametric nature limit their performance in real-world applications" as claimed by `NeuralProphet`'s [paper](https://arxiv.org/pdf/2111.15397.pdf). Moreover, we show that `NeuralProphet`'s predictions are outperformed both in accuracy and computation time by this statistical model.
+In this experiment, we test [`NeuralProphet`](https://neuralprophet.com/)'s introduction as a "successor" to Facebook-`Prophet` and compare it with classic Exponential Smoothing (`ETS`). We show that it is not the case that `ETS` has "too restrictive assumptions and parametric nature limit their performance in real-world applications" as claimed by `NeuralProphet`'s [paper](https://arxiv.org/pdf/2111.15397.pdf). Moreover, we show that `NeuralProphet`'s predictions are outperformed both in accuracy and computation time by this statistical model.
 
 ## Empirical validation
 
