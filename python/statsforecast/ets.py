@@ -37,14 +37,12 @@ def etssimulate(
     y: np.ndarray,
     e: np.ndarray,
 ) -> None:
-    oldb = 0.0
-    olds = np.zeros(24)
-    s = np.zeros(24)
-    f = np.zeros(10)
-    if m > 24 and season != _ets.Component.Nothing:
-        return
-    elif m < 1:
+    if m < 1:
         m = 1
+    oldb = 0.0
+    olds = np.zeros(m, dtype=np.float64)
+    s = np.zeros(m, dtype=np.float64)
+    f = np.zeros(10, dtype=np.float64)
     # Copy initial state components
     l = x[0]
     b = 0.0
