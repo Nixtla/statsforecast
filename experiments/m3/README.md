@@ -32,7 +32,7 @@ Building upon the original design, we further included [A simple combination of 
 
 This ensemble is formed by averaging four statistical models: [`AutoARIMA`](https://www.jstatsoft.org/article/view/v027i03), [`ETS`](https://robjhyndman.com/expsmooth/), [`CES`](https://onlinelibrary.wiley.com/doi/full/10.1002/nav.22074) and [`DynamicOptimizedTheta`](https://doi.org/10.1016/j.ijforecast.2016.02.005). This combination won sixth place and was the simplest ensemble among the top 10 performers in the M4 competition.
 
-For the experiment, we use StatsForecast's implementation of [Arima](https://nixtlaverse.nixtla.io/statsforecast/models#class-autoarima), [ETS](https://nixtlaverse.nixtla.io/statsforecast/models#class-autoets), [CES](https://nixtlaverse.nixtla.io/statsforecast/models#class-autoces) and [DOT](https://nixtlaverse.nixtla.io/statsforecast/models#class-dynamic-optimized-theta-method).
+For the experiment, we use StatsForecast's implementation of [Arima](https://nixtlaverse.nixtla.io/statsforecast/docs/models/autoarima.html), [ETS](https://nixtlaverse.nixtla.io/statsforecast/docs/models/autoets.html), [CES](https://nixtlaverse.nixtla.io/statsforecast/docs/models/autoces.html) and [DOT](https://nixtlaverse.nixtla.io/statsforecast/docs/models/dynamicoptimizedtheta.html).
 
 For the DL models and ensembles, we reproduce the reported metrics and results from the mentioned paper.
 
