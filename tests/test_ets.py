@@ -516,3 +516,43 @@ def test_class3_variance_regression(model):
     _, args = fit_class3(model, False)
     var = _class3models(12, **args)
     np.testing.assert_allclose(var, expected_class3_var[model], rtol=1e-6)
+
+
+def test_simulate_ets_season_length_gt_24():
+    rng = np.random.default_rng(0)
+    m = 52
+    y = 100.0 + 10.0 * np.sin(2 * np.pi * np.arange(120) / m) + rng.normal(0, 1, 120)
+    mod = ets_f(y, m=m, model="ANA")
+    expected_mean = forecast_ets(mod, h=6)["mean"]
+
+    noiseless = simulate_ets({**mod, "sigma2": 0.0}, h=6, n_paths=2, seed=0)
+    np.testing.assert_allclose(noiseless, np.vstack([expected_mean, expected_mean]))
+
+    paths = simulate_ets(mod, h=6, n_paths=200, seed=0)
+    assert paths.shape == (200, 6)
+    assert np.all(np.isfinite(paths))
+    np.testing.assert_allclose(paths.mean(axis=0), expected_mean, atol=1.0)
+    assert np.all(paths.std(axis=0) > 0.0)
+
+
+def test_multiplicative_seasonal_intervals_season_length_gt_24():
+    m = 30
+    h = 6
+    state = np.concatenate([[100.0, 1.01], np.linspace(0.9, 1.1, m)])
+    mod = {
+        "sigma2": 0.001,
+        "m": m,
+        "components": "MMMN",
+        "states": state.reshape(1, -1),
+        "par": np.array([0.2, 0.05, 0.1, np.nan]),
+        "distribution": "normal",
+        "residuals": np.zeros(m),
+        "fitted": np.zeros(m),
+    }
+    mean = forecast_ets(mod, h=h)["mean"]
+    pi = _compute_pred_intervals(mod, {"mean": mean}, h=h, level=[80, 95])
+    assert np.all(pi["lo-95"] < pi["lo-80"])
+    assert np.all(pi["lo-80"] < mean)
+    assert np.all(mean < pi["hi-80"])
+    assert np.all(pi["hi-80"] < pi["hi-95"])
+
